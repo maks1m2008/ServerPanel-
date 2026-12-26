@@ -618,16 +618,32 @@ def text_of(c):
     return COLOR.sub("", str(c))
 
 
-def item(x, slot):
+def item(x, slot, deep=True):
     old, new = x.get("tag") or {}, x.get("components") or {}
     short = lambda s: str(s).split(":")[-1]
-    ench = new.get("minecraft:enchantments", new.get("minecraft:stored_enchantments")) or {}
-    ench = {short(k): v for k, v in ench.get("levels", ench).items()}
+    part = lambda k: new.get("minecraft:" + k)
+    ench = part("enchantments") or part("stored_enchantments") or {}
+    ench = {short(k): v for k, v in (ench.get("levels") or ench).items() if isinstance(v, int)}
     for e in old.get("Enchantments") or old.get("StoredEnchantments") or []:
         ench[short(e.get("id"))] = e.get("lvl")
-    called = new.get("minecraft:custom_name") or (old.get("display") or {}).get("Name")
-    return {"slot": slot, "id": short(x.get("id")), "count": x.get("count", x.get("Count", 1)),
-            "name": text_of(called) if called else "", "ench": ench}
+    show = old.get("display") or {}
+    called = part("custom_name") or show.get("Name")
+    potion, color = part("potion_contents") or old.get("Potion"), part("dyed_color")
+    if isinstance(potion, dict):
+        color = potion.get("custom_color", color)
+        potion = potion.get("potion")
+    if isinstance(color, dict):                          # before 1.21.5
+        color = color.get("rgb")
+    if color is None:
+        color = old.get("CustomPotionColor", show.get("color"))
+    res = {"slot": slot, "id": short(x.get("id")), "count": x.get("count", x.get("Count", 1)),
+           "name": text_of(called) if called else "", "ench": ench, "potion": short(potion or ""), "color": color,
+           "damage": part("damage") or old.get("Damage") or 0, "wear": part("max_damage")}
+    if deep:                                             # what is in a shulker box or a bundle
+        box = [i.get("item") or {} for i in part("container") or [] if isinstance(i, dict)] + (part("bundle_contents") or []) \
+            + ((old.get("BlockEntityTag") or {}).get("Items") or [])
+        res["inside"] = [item(i, 0, False) for i in box if isinstance(i, dict) and i.get("id")]
+    return res
 
 
 ARMOR = {100: "feet", 101: "legs", 102: "chest", 103: "head", -106: "offhand"}

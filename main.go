@@ -48,6 +48,7 @@ type App struct {
 	updatedFrom string       // set for one page load after an update
 	transfers   atomic.Int32 // uploads and downloads in progress
 	noWindow    bool
+	game        gameFiles
 	quit        chan struct{} // closed when a new version has taken over
 }
 
@@ -293,6 +294,7 @@ func (a *App) routes() http.Handler {
 	})
 
 	a.updateRoutes(mux)
+	a.iconRoutes(mux)
 	mux.HandleFunc("POST /api/upload", a.upload)
 	mux.HandleFunc("GET /api/download", a.download)
 	mux.HandleFunc("GET /api/map", a.serveMap)
