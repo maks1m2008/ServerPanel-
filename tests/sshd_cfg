@@ -1,0 +1,6 @@
+Port 2222
+ListenAddress 127.0.0.1
+PasswordAuthentication yes
+UsePAM no
+Subsystem sftp internal-sftp
+PidFile /tmp/sshd.pid

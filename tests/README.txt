@@ -1,0 +1,10 @@
+Simulated laptop used to test the app. Run only in a throwaway Linux machine: it creates a user "player" and wipes that home folder.
+The scripts use the paths of the original workspace (/home/claude/app, /home/claude/srv, /home/claude/gp/src/mcpanel, /tmp/fakejava). Adjust them first.
+fakejava/main.go  stands in for Paper: log format, ping, console, world files. Build it as /tmp/fakejava
+sshd_cfg          SSH on 127.0.0.1:2222
+setup.sh          rebuilds the simulated laptop. If checks about screen sessions fail, clear /run/screen/S-player first
+t1.py, t2.py      server actions through the real app core over SSH (64 checks) and creating servers
+t3.py             finding and installing plugins and datapacks (28 checks) against mock_sites.py. Give sshd this line: SetEnv MCPANEL_ADDONS=http://127.0.0.1:8098
+ui.py             clicks through every screen with Playwright and saves screenshots
+signin_test.go (in the main folder)  checks every sign-in error message without a server: go test -run SignIn . with GOPATH set as in build.sh
+update_e2e.py     the one-click update from start to finish (14 checks) against a stand-in for GitHub. GitHub runs it on Windows before each release

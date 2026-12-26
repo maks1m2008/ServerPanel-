@@ -1,0 +1,73 @@
+# Builds ServerPanel.exe. On main, a VERSION that has no release yet is published, and the app offers it.
+name: Build and release
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: debian:trixie # Go 1.24 and Debian's packaged libraries, the same as on the laptop
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git
+      - uses: actions/checkout@v7
+      - name: Build
+        env:
+          UPDATE_REPO: ${{ github.repository }}
+        run: |
+          mkdir out
+          OUT="$PWD/out/ServerPanel.exe" bash build.sh
+      - name: Builds for the update test
+        env:
+          UPDATE_REPO: o/r
+          EXTRA_LDFLAGS: -X main.updateAPI=http://127.0.0.1:8097 -X main.updateSite=http://127.0.0.1:8097
+        run: |
+          VERSION=1.0.0 OUT="$PWD/out/old.exe" bash build.sh
+          VERSION=1.1.0 OUT="$PWD/out/new.exe" bash build.sh
+      - name: Go tests
+        run: |
+          mkdir -p /tmp/w/src && ln -s "$PWD" /tmp/w/src/mcpanel && cd /tmp/w/src/mcpanel
+          GO111MODULE=off GOPATH=/tmp/w:/usr/share/gocode CGO_ENABLED=0 go test .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: builds
+          path: out/
+
+  update-test:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: builds
+          path: out
+      - run: python tests/update_e2e.py out/old.exe out/new.exe
+
+  release:
+    needs: [build, update-test]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    concurrency: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: builds
+          path: out
+      - name: Publish the version if it is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="$(tr -d '[:space:]' < VERSION)"
+          if gh release view "v$V" >/dev/null 2>&1; then echo "Version $V is already published"; exit 0; fi
+          awk -v v="$V" '/^## /{on = ($2 == v); next} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "CHANGELOG.md has no section for $V"; exit 1; }
+          gh release create "v$V" out/ServerPanel.exe --target "$GITHUB_SHA" --title "Server Panel $V" --notes-file notes.md --latest

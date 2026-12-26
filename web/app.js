@@ -1,0 +1,751 @@
+"use strict";
+// ---------------------------------------------------------------- basics
+const $ = (s, r = document) => r.querySelector(s);
+function h(tag, props, ...kids) {
+  const [t, ...cls] = tag.split(".");
+  const e = document.createElement(t || "div");
+  if (cls.length) e.className = cls.join(" ");
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k in e && k !== "list" && k !== "style") e[k] = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  e.append(...kids.flat(9).filter(x => x != null && x !== false));
+  return e;
+}
+class Fail extends Error { constructor(m, code, detail) { super(m); this.code = code; this.detail = detail; } }
+async function post(url, body) {
+  let r;
+  try { r = await fetch(url, { method: "POST", body: JSON.stringify(body || {}) }); }
+  catch { throw new Fail("The app stopped responding. Close it and open it again."); }
+  const d = await r.json().catch(() => ({ error: "Unexpected answer from the app" }));
+  if (!r.ok) throw new Fail(d.error, d.code, d.detail);
+  return d;
+}
+const call = (method, params) => post("/api/call", { method, params });
+const size = n => { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1000 && i < 4) { n /= 1000; i++; } return (i && n < 10 ? n.toFixed(1) : Math.round(n)) + " " + u[i]; };
+const dur = s => { const m = Math.round(s / 60), d = Math.floor(m / 1440), hr = Math.floor(m / 60) % 24; return d ? `${d} d ${hr} h` : m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
+const when = t => { if (!t) return "never"; const d = new Date(t * 1000), n = new Date(); const o = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+  if (d.toDateString() === n.toDateString()) return "today " + d.toLocaleTimeString("en-GB", o);
+  return d.toLocaleString("en-GB", { day: "numeric", month: "short", ...(d.getFullYear() !== n.getFullYear() && { year: "numeric" }), ...o }); };
+
+// ---------------------------------------------------------------- messages
+const toasts = {};
+function toast(id, text, { title, progress, err, stay } = {}) {
+  let t = toasts[id];
+  if (!t) { t = toasts[id] = h("div.toast"); $("#tray").append(t); }
+  clearTimeout(t.timer);
+  t.className = "toast" + (err ? " err" : "");
+  t.replaceChildren(...[title && h("b", {}, title), h("span", {}, text),
+    progress != null && progress < 1 && h("span.bar", {}, h("i", { style: `width:${Math.round(progress * 100)}%` }))].filter(Boolean));
+  const gone = () => { t.remove(); delete toasts[id]; };
+  t.onclick = err ? gone : null;
+  t.open = !!stay; t.miss = false;
+  if (!stay) t.timer = setTimeout(gone, err ? 12000 : 4500);
+}
+let nid = 0;
+const ok = m => m && typeof m === "string" && toast("n" + ++nid, m);
+const oops = e => toast("n" + ++nid, e.message || String(e), { err: true });
+/** Run an action from a button: disable it while it works and show what went wrong. */
+const act = fn => async ev => {
+  const b = ev?.currentTarget; if (b?.tagName === "BUTTON") b.disabled = true;
+  try { await fn(ev); } catch (e) { oops(e); } finally { if (b) b.disabled = false; }
+};
+
+function dialog(title, body, { confirm = "OK", danger, wide, cancel = "Cancel" } = {}) {
+  return new Promise(res => {
+    const d = h("dialog" + (wide ? ".wide" : ""), {},
+      h("form", { method: "dialog" }, h("h2", {}, title), body,
+        h("div.row", {}, cancel && h("button", { type: "button", onclick: () => d.close("") }, cancel),
+          confirm && h("button.go" + (danger ? ".danger" : ""), { value: "ok" }, confirm))));
+    d.addEventListener("close", () => { d.remove(); res(d.returnValue === "ok" ? d : null); });
+    document.body.append(d); d.showModal();
+    ($("[autofocus]", d) || $("input,select,textarea", d) || $("button.go", d))?.focus();
+  });
+}
+const sure = (title, text, confirm, danger = true) => dialog(title, h("p", {}, text), { confirm, danger });
+const field = (label, input, hint) => h("label.f", {}, h("span", {}, label), input, hint && h("small", {}, hint));
+const check = (label, props) => h("label.c", {}, h("input", { type: "checkbox", ...props }), h("span", {}, label));
+const options = (list, val) => list.map(o => { const [v, t] = Array.isArray(o) ? o : [o, o]; return h("option", { value: v, selected: v === val }, t); });
+
+function pick(accept, multiple) {
+  return new Promise(r => { const i = h("input", { type: "file", accept, multiple }); i.onchange = () => r([...i.files]); i.click(); });
+}
+function upload(file) {
+  const id = "u" + ++nid;
+  return new Promise((res, rej) => {
+    const x = new XMLHttpRequest(), start = Date.now();
+    x.open("POST", "/api/upload");
+    x.upload.onprogress = e => toast(id, e.loaded < e.total ? `${size(e.loaded)} of ${size(e.total)}` : "Finishing", { title: "Uploading " + file.name, progress: e.loaded / e.total, stay: true });
+    x.onload = () => { toasts[id]?.remove(); delete toasts[id]; const d = JSON.parse(x.responseText || "{}"); x.status === 200 ? res(d.tmp) : rej(new Fail(d.error)); };
+    x.onerror = () => { toasts[id]?.remove(); delete toasts[id]; rej(new Fail("The upload was interrupted")); };
+    x.send(file);
+  });
+}
+const download = p => h("a", { href: "/api/download?path=" + encodeURIComponent(p), download: "" }).click();
+
+// ---------------------------------------------------------------- landscape
+const BIOMES = [["#4c9a5b", "#7a5a40", "#8a8f96"], ["#d9c07a", "#c2a35f", "#a5875a"], ["#e8f0f4", "#a9bcc8", "#7d8b97"], ["#c56b3e", "#a54f33", "#7c3d30"], ["#2f7a5d", "#5a4a3a", "#6d7780"], ["#8fae4a", "#6d5a3b", "#83888c"]];
+const SKIES = { running: ["#4f9fd0", "#a9d7ec"], starting: ["#6d7fb5", "#f0b987"], paused: ["#5a5f96", "#e29a72"], sleeping: ["#0f1c38", "#2c4468"], off: ["#5d6a75", "#8b98a2"] };
+function landscape(cv, name, state) {
+  const key = name + state + cv.clientWidth + "x" + cv.clientHeight;
+  if (cv.key === key || !cv.clientWidth) return; cv.key = key;
+  const px = cv.clientHeight < 60 ? 3 : 7, W = cv.width = Math.ceil(cv.clientWidth / px), H = cv.height = Math.ceil(cv.clientHeight / px), g = cv.getContext("2d");
+  let s = 7; for (const c of name) s = Math.imul(s ^ c.charCodeAt(0), 16777619) >>> 0;
+  const biome = BIOMES[s % 6], seed = s;
+  const rnd = i => { let x = Math.imul(i ^ seed, 2654435761) >>> 0; x ^= x >>> 15; x = Math.imul(x, 2246822519) >>> 0; return ((x ^ (x >>> 13)) >>> 0) / 4294967296; };
+  const noise = (x, f) => { const a = Math.floor(x / f), t = (x / f - a), u = t * t * (3 - 2 * t); return rnd(a + f * 1000) * (1 - u) + rnd(a + 1 + f * 1000) * u; };
+  const mix = (a, b, t) => { const p = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)), A = p(a), B = p(b); return `rgb(${A.map((v, i) => Math.round(v + (B[i] - v) * t))})`; };
+  const [top, low] = SKIES[state] || SKIES.off, bands = 7;
+  for (let i = 0; i < bands; i++) { g.fillStyle = mix(top, low, i / (bands - 1)); g.fillRect(0, Math.floor(H * i / bands), W, Math.ceil(H / bands) + 1); }
+  if (state === "sleeping") for (let i = 0; i < W * H / 60; i++) { g.fillStyle = rnd(i + 5e4) > .6 ? "#fff" : "#9fb4d6"; g.fillRect(Math.floor(rnd(i + 6e4) * W), Math.floor(rnd(i + 7e4) * H * .6), 1, 1); }
+  const r = Math.max(3, Math.round(H / 6)), sx = Math.round(W * .8);
+  if (state !== "off") { g.fillStyle = state === "sleeping" ? "#e4e9f2" : state === "running" ? "#fff0b0" : "#ffd08a"; g.fillRect(sx, Math.round(H * (state === "running" ? .1 : state === "sleeping" ? .14 : .42)), r, r); }
+  const dark = { running: 0, starting: .28, paused: .32, sleeping: .66, off: .12 }[state], tone = c => mix(c, state === "off" ? "#7d8891" : "#101c33", state === "off" ? .72 : dark);
+  for (const [layer, base, amp, fade] of [[0, .5, .3, .45], [1, .32, .26, 0]])
+    for (let x = 0; x < W; x++) {
+      const y = H - Math.round(H * (base * .6 + amp * (noise(x + layer * 900, 22) * .7 + noise(x + layer * 900, 7) * .3)));
+      const [a, b, c] = biome.map(k => fade ? mixRgb(tone(k), low, fade) : tone(k));
+      g.fillStyle = c; g.fillRect(x, y, 1, H); g.fillStyle = b; g.fillRect(x, y, 1, Math.max(2, H / 9)); g.fillStyle = a; g.fillRect(x, y, 1, Math.max(1, Math.round(H / 26)));
+    }
+  function mixRgb(a, b, t) { const A = a.match(/\d+/g).map(Number), B = [1, 3, 5].map(i => parseInt(b.slice(i, i + 2), 16)); return `rgb(${A.map((v, i) => Math.round(v + (B[i] - v) * t))})`; }
+}
+const paint = () => document.querySelectorAll("canvas[data-name]").forEach(c => landscape(c, c.dataset.name, c.dataset.state));
+const scene = (name, state) => { const c = h("canvas", { "aria-hidden": "true" }); c.dataset.name = name; c.dataset.state = state; return c; };
+addEventListener("resize", paint);
+
+// ---------------------------------------------------------------- state
+const S = { status: null, info: null, host: "", page: null, lost: false };
+const server = n => S.status?.servers.find(s => s.name === n);
+const running = () => S.status?.servers.find(s => ["running", "starting", "paused"].includes(s.state));
+const isUp = s => ["running", "starting", "paused"].includes(s.state);
+const says = s => ({
+  running: s.online ? `${s.online} of ${s.max} online` : "Running, nobody online", starting: "Starting",
+  paused: "Paused, waiting for players", sleeping: "Asleep, wakes when someone joins", off: "Off" })[s.state];
+
+let polling = 0;
+async function refresh() {
+  if (!S.info || S.lost) return;
+  const n = ++polling;
+  try {
+    const st = await call("status"); if (n !== polling) return;
+    S.status = st; S.page?.update?.(); sidebar();
+    for (const j of st.jobs) onJob({ ...j });
+    // a task that ended while we were disconnected sends no final message
+    for (const k in toasts) if (k[0] === "j" && toasts[k].open && !st.jobs.some(j => "j" + j.id === k)) { if (toasts[k].miss) { toasts[k].remove(); delete toasts[k]; S.page?.done?.({}); } else toasts[k].miss = true; }
+  } catch (e) { if (!S.status) oops(e); }
+}
+setInterval(() => { if (!document.hidden) refresh(); }, 4000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+
+const finished = new Set();
+function onJob(j) {
+  if (j.state === "running") { if (!finished.has(j.id)) toast("j" + j.id, j.text, { title: j.title, progress: j.progress, stay: true }); return; }
+  finished.add(j.id);
+  toast("j" + j.id, j.text, { title: j.state === "error" ? j.title : null, err: j.state === "error" });
+  refresh(); S.page?.done?.(j);
+}
+let ws;
+function listen() {
+  ws = new WebSocket(`ws://${location.host}/api/events`);
+  ws.onmessage = m => {
+    const e = JSON.parse(m.data);
+    if (e.event === "job") onJob(e);
+    else if (e.event === "log") S.page?.log?.(e);
+    else if (e.event === "update") U.progress?.(e.progress);
+    else if (e.event === "connection") {
+      if (e.state === "ready") { S.lost = false; route(); refresh(); ok("Connected again"); }
+      else if (e.state === "closed") { S.info = null; S.lost = false; login(e.error); }
+      else { S.lost = true; banner(); }
+    }
+  };
+  ws.onclose = () => setTimeout(listen, 1500);
+}
+function banner() { const b = $(".lost"); if (S.lost && !b) $("main")?.prepend(h("div.lost", {}, "Connection lost. Trying to reconnect. Tasks already started keep going on the server.")); else if (!S.lost) b?.remove(); }
+
+// ---------------------------------------------------------------- sign in
+async function login(msg) {
+  document.title = "Server Panel"; S.page = null;
+  const st = await fetch("/api/state").then(r => r.json()).catch(() => ({ saved: {} })), sv = st.saved;
+  const host = h("input", { value: sv.host || "", placeholder: "100.101.102.103", required: true, autocomplete: "off", spellcheck: false, name: "host" }),
+    port = h("input", { type: "number", min: 1, max: 65535, value: sv.port || 22, required: true, name: "port" }),
+    user = h("input", { value: sv.user || "", required: true, autocomplete: "off", spellcheck: false, name: "user" }),
+    pass = h("input", { type: "password", placeholder: sv.hasPassword ? "Saved" : "", name: "password", autocomplete: "off" }),
+    keep = h("input", { type: "checkbox", checked: sv.hasPassword }), note = h("div", {}), go = h("button.go", {}, "Connect");
+  const show = (t, err, extra) => note.replaceChildren(h("div.note" + (err ? ".err" : ""), { role: "alert" }, h("p", {}, t), extra));
+  if (msg) show(msg, true);
+  let trust = "";
+  const f = h("form", { onsubmit: async e => {
+    e.preventDefault(); go.disabled = true; go.textContent = "Connecting"; note.replaceChildren();
+    try {
+      const r = await post("/api/connect", { host: host.value.trim(), port: +port.value, user: user.value.trim(), password: pass.value, remember: keep.checked, useSaved: !!sv.hasPassword, trust });
+      S.info = r.info; S.host = r.host; S.status = null; S.lost = false; frame(); route(); refresh();
+    } catch (x) {
+      trust = "";
+      if (x.code === "key_new" || x.code === "key_changed") {
+        show(x.message, x.code === "key_changed", [h("p", {}, "Its fingerprint: ", h("code", {}, x.detail)),
+          h("button", { type: "button", style: "margin-top:8px", onclick: () => { trust = x.detail; f.requestSubmit(); } }, "Trust and connect")]);
+      } else { show(x.message, true, x.detail && h("details", {}, h("summary", {}, "Details"), h("code", {}, x.detail))); if (x.code === "auth") pass.focus(); }
+    } finally { go.disabled = false; go.textContent = "Connect"; }
+  } }, h("h1", {}, "Connect to your server"), note,
+    h("div.pair", {}, field("Address", host), field("Port", port)), field("Username", user), field("Password", pass),
+    st.canRemember && h("label.c", {}, keep, h("span", {}, "Remember the password on this PC")), h("div", {}, go));
+  $("#app").replaceChildren(h("div.gate", {}, f, h("div.sky", {}, scene("server panel", "running"))));
+  paint(); (!sv.host ? host : !sv.user ? user : pass).focus();
+}
+
+// ---------------------------------------------------------------- frame and routes
+function frame() {
+  $("#app").replaceChildren(h("div.frame", {},
+    h("nav", {}, ...[["servers", "Servers"], ["seeds", "Seeds"], ["files", "Storage"], ["terminal", "Terminal"]].map(([p, t]) => h("a", { href: "#/" + p, "data-p": p }, t)), h("div.machine", { id: "machine" }), h("div.version", { id: "version" })),
+    h("main", {})));
+  versionLine();
+}
+function sidebar() {
+  const m = $("#machine"), y = S.status?.system; if (!m || !y) return;
+  const line = (t, v, txt) => [h("dt", {}, t), h("dd", {}, h("span.bar" + (v > .9 ? ".hot" : ""), {}, h("i", { style: `width:${Math.round(v * 100)}%` }))), h("dd.num", {}, txt || Math.round(v * 100) + "%")];
+  m.replaceChildren(h("b", {}, y.host), h("dl", {}, y.cpu != null && line("CPU", y.cpu), line("RAM", y.mem), line("Disk", y.disk), y.battery && line("Battery", y.battery.level / 100)),
+    h("p.small.soft", {}, [y.temp && `${Math.round(y.temp)} °C, `, "on for ", dur(y.uptime)]),
+    h("button.flat.small", { style: "margin:6px 0 0 -10px", onclick: act(async () => { await post("/api/disconnect"); S.info = null; login(); }) }, "Disconnect"));
+}
+function route() {
+  if (!S.info || !$("main")) return;
+  const [p, a, b] = location.hash.slice(2).split("/").map(decodeURIComponent);
+  S.page?.leave?.(); S.page = null;
+  document.querySelectorAll("nav a").forEach(x => { const on = x.dataset.p === (p === "s" ? "servers" : p || "servers"); x.classList.toggle("on", on); on ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"); });
+  const m = $("main"); m.replaceChildren(); m.scrollTop = 0;
+  const f = { files: pageFiles, seeds: pageSeeds, terminal: pageTerminal, s: () => pageServer(a, b || "overview") }[p] || pageServers;
+  S.page = f(a) || {}; S.page.update?.(); banner(); paint();
+}
+addEventListener("hashchange", route);
+const go = p => { location.hash = "#/" + p; };
+const link = (s, tab) => "#/s/" + encodeURIComponent(s) + (tab ? "/" + tab : "");
+
+// ---------------------------------------------------------------- server actions
+const start = s => act(async () => {
+  const o = running();
+  if (o && o.name !== s.name) {
+    const who = o.online ? `${o.players.join(", ") || o.online + " players"} will be disconnected. ` : "Nobody is online there. ";
+    if (!await sure(`Switch from ${o.name} to ${s.name}?`, `${o.name} is running, and the laptop runs one server at a time. ${who}Its world is saved first.`, `Stop ${o.name}, start ${s.name}`, !!o.online)) return;
+  }
+  await call("start", { name: s.name }); refresh();
+});
+const stop = s => act(async () => {
+  const off = h("input", { type: "radio", name: "m", value: "off", style: "width:18px;min-height:18px;margin:2px 0 0" }), nap = h("input", { type: "radio", name: "m", checked: true, style: "width:18px;min-height:18px;margin:2px 0 0" });
+  if (!await dialog(`Stop ${s.name}?`, [s.online > 0 && h("p", {}, `${s.players.join(", ") || s.online + " players"} will be disconnected.`),
+    s.watched && h("label.c", {}, nap, h("span", {}, h("b", {}, "Put it to sleep"), h("br"), h("span.soft", {}, "It starts again when someone joins"))),
+    s.watched && h("label.c", {}, off, h("span", {}, h("b", {}, "Turn it off"), h("br"), h("span.soft", {}, "Nobody can start it by joining")))], { confirm: "Stop", danger: s.online > 0 })) return;
+  await call("stop", { name: s.name, off: off.checked || !s.watched }); refresh();
+});
+const restart = s => act(async () => { if (s.online && !await sure(`Restart ${s.name}?`, `${s.players.join(", ") || s.online + " players"} will be disconnected for about a minute.`, "Restart")) return; await call("restart", { name: s.name }); refresh(); });
+function controls(s) {
+  if (isUp(s)) return [h("button", { onclick: stop(s) }, "Stop"), s.state !== "starting" && h("button", { onclick: restart(s) }, "Restart")];
+  return [h("button.go", { onclick: start(s) }, "Start"),
+    s.state === "sleeping" ? h("button", { onclick: act(async () => { await call("stop", { name: s.name, off: true }); refresh(); }) }, "Turn off")
+      : !running() && h("button", { title: "The server starts by itself when someone joins", onclick: act(async () => { await call("sleep", { name: s.name }); refresh(); }) }, "Let players wake it")];
+}
+
+// ---------------------------------------------------------------- servers
+function pageServers() {
+  const box = h("div", {}), m = $("main"); let last = "";
+  m.append(h("div.page", {}, h("div.head", {}, h("h1", {}, "Servers"), h("button", { onclick: act(() => createServer()) }, "New server")), box));
+  return { update() {
+    if (!S.status) { box.replaceChildren(h("p.empty", {}, "Loading your servers")); return; }
+    const key = JSON.stringify(S.status.servers.map(s => ({ ...s, uptime: Math.floor((s.uptime || 0) / 60) }))); if (key === last) return; last = key;
+    const main = S.status.servers.find(isUp) || S.status.servers.find(s => s.state === "sleeping"), rest = S.status.servers.filter(s => s !== main).sort((a, b) => (b.last || 0) - (a.last || 0));
+    box.replaceChildren(...[main && h("div.sky.hero", {}, scene(main.name, main.state), h("a.name.shade", { href: link(main.name) }, main.name),
+      h("p.shade", {}, says(main) + (isUp(main) && main.uptime ? `, up ${dur(main.uptime)}` : "")), h("p.shade", {}, main.players.join(", ")), h("div.row.wrap", {}, controls(main), h("a.btn", { href: link(main.name), style: "color:var(--ink)" }, "Open"))),
+      rest.length ? h("div.list", {}, rest.map(s => h("div.item", {}, h("div.sky.thumb", {}, scene(s.name, s.state)),
+        h("div.grow", {}, h("a.t", { href: link(s.name) }, s.name), h("p.small.soft", {}, `${s.version ? "Paper " + s.version : "No Paper file"}, last used ${when(s.last)}`)), s.boot && h("span.tag", {}, "At laptop start"), h("button", { onclick: start(s) }, "Start"))))
+        : !main && h("p.empty", {}, "There are no servers in your home folder yet. Create the first one with New server.")].filter(Boolean));
+    paint();
+  } };
+}
+async function createServer({ seed: seed0, version } = {}) {
+  const vs = await call("versions"), name = h("input", { required: true, pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]{0,40}", placeholder: "bedwars", autofocus: true, title: "Letters, digits, dots, - and _" }),
+    ver = h("select", {}, options(vs, version)), mode = h("select", {}, options([["survival", "Survival"], ["creative", "Creative"], ["adventure", "Adventure"]])), diff = h("select", {}, options([["peaceful", "Peaceful"], ["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]], "easy")),
+    seed = h("input", { value: seed0 || "", placeholder: "Random" }), online = h("input", { type: "checkbox" }), eula = h("input", { type: "checkbox", required: true });
+  if (!await dialog("New server", [field("Name", name, "Also the folder name on the laptop"), field("Paper version", ver), h("div.grid2", { style: "grid-template-columns:1fr 1fr" }, field("Game mode", mode), field("Difficulty", diff)), field("World seed", seed),
+    h("label.c", {}, online, h("span", {}, "Check Minecraft accounts", h("br"), h("span.soft.small", {}, "Off matches your other servers. Turn it on if everyone owns the game: then nobody can join under your name."))),
+    h("label.c", {}, eula, h("span", {}, "I accept the ", h("a", { href: "https://aka.ms/MinecraftEULA", target: "_blank", rel: "noreferrer" }, "Minecraft EULA")))], { confirm: "Create server" })) return;
+  await call("create", { name: name.value, version: ver.value, gamemode: mode.value, difficulty: diff.value, seed: seed.value.trim(), online_mode: online.checked, eula: eula.checked });
+}
+
+// ---------------------------------------------------------------- one server
+const TABS = { overview: ["Overview", tabOverview], console: ["Console", tabConsole], chat: ["Chat", tabChat], worlds: ["Worlds", tabWorlds], datapacks: ["Datapacks", tabDatapacks], plugins: ["Plugins", tabPlugins], history: ["History", tabHistory], settings: ["Settings", tabSettings] };
+function pageServer(name, tab) {
+  if (!TABS[tab]) tab = "overview";
+  const m = $("main"), full = ["console", "chat"].includes(tab), band = h("div.sky.band", {}), body = h("div" + (full ? ".grow" : ".page"), full ? { style: "display:flex;flex-direction:column;min-height:0" } : {});
+  const page = h("div.page.full", full ? {} : { style: "height:auto" }, band, h("div.tabs", {}, Object.entries(TABS).map(([k, [t]]) => h("a" + (k === tab ? ".on" : ""), { href: link(name, k), "aria-current": k === tab ? "page" : null }, t))), body);
+  m.append(page); $(".tabs .on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  let last = "", inner;
+  const up = () => {
+    const s = server(name); if (!S.status) return;
+    if (!s) { page.replaceChildren(h("div.page", {}, h("h1", {}, `${name} is not on the laptop any more`), h("p", { style: "margin-top:12px" }, h("a.btn", { href: "#/servers" }, "Back to servers")))); return; }
+    const key = JSON.stringify([s.state, s.online, s.players, s.version, s.watched, s.boot, Math.floor((s.uptime || 0) / 60), !!running()]);
+    if (key !== last) { last = key; band.replaceChildren(scene(name, s.state), h("div", {}, h("h1.shade", {}, name), h("p.shade", {}, `${says(s)}${isUp(s) && s.uptime ? `, up ${dur(s.uptime)}` : ""}. ${s.version ? "Paper " + s.version : ""}`)), h("div.row.wrap", {}, controls(s))); paint(); }
+    if (!inner) inner = TABS[tab][1](body, name, s) || {};
+    inner.update?.(s);
+  };
+  return { update: up, log: e => e.server === name && inner?.log?.(e), done: j => inner?.done?.(j), leave: () => inner?.leave?.() };
+}
+const cmd = (name, text) => call("command", { name, text });
+
+function tabOverview(box, name) {
+  const pl = h("div", {}), quick = h("div.quick", {}), saved = h("div.quick", {}), recent = h("div", {}); let last = "", ppl = {};
+  box.append(h("div.cols", {}, h("div", {}, h("section", {}, h("h2", {}, "Players online"), pl), h("section", {}, h("h2", {}, "Recent activity"), recent)),
+    h("div", {}, h("section", {}, h("h2", {}, "World"), quick), h("section", {}, h("div.row", {}, h("h2.grow", {}, "Your commands"), h("button.flat", { onclick: act(add) }, "Add")), saved))));
+  const Q = [["Day", "time set day"], ["Night", "time set night"], ["Clear weather", "weather clear"], ["Rain", "weather rain"], ["Peaceful", "difficulty peaceful"], ["Easy", "difficulty easy"], ["Normal", "difficulty normal"], ["Hard", "difficulty hard"], ["Save now", "save-all"]];
+  quick.append(...Q.map(([t, c]) => h("button", { title: c, onclick: act(async () => { await cmd(name, c); ok(t + ": sent"); }) }, t)));
+  let list = [];
+  const draw = () => saved.replaceChildren(...(list.length ? list.map((c, i) => h("span.row", { style: "gap:0" }, h("button", { title: c.cmd, onclick: act(async () => { await cmd(name, c.cmd); ok(c.name + ": sent"); }) }, c.name),
+    h("button.flat", { title: "Remove " + c.name, "aria-label": "Remove " + c.name, onclick: act(async () => { if (!await sure(`Remove ${c.name}?`, c.cmd, "Remove")) return; list.splice(i, 1); await call("saved_commands_set", { commands: list }); draw(); }) }, "×"))) : [h("p.soft", {}, "Save commands you type often. They appear here on every server.")]));
+  async function add() {
+    const n = h("input", { required: true, maxLength: 30, placeholder: "Keep inventory" }), c = h("input", { required: true, placeholder: "gamerule keepInventory true" });
+    if (!await dialog("Add a command", [field("Button name", n), field("Command", c, "Without the slash")], { confirm: "Add" })) return;
+    list.push({ name: n.value.trim(), cmd: c.value.trim().replace(/^\//, "") }); await call("saved_commands_set", { commands: list }); draw();
+  }
+  call("saved_commands").then(l => { list = l; draw(); }).catch(oops);
+  call("people", { name }).then(p => { ppl = p; last = ""; S.page?.update?.(); }).catch(() => { });
+  call("history", { name, days: 14 }).then(d => { const ev = d.events.filter(e => !["command", "say"].includes(e[1])).slice(-12).reverse(); recent.replaceChildren(ev.length ? eventTable(ev) : h("p.soft", {}, "Nothing happened in the last two weeks.")); }).catch(oops);
+  async function player(p) {
+    const op = ppl.ops?.includes(p), b = (t, c, danger) => h("button" + (danger ? ".danger" : ""), { type: "button", onclick: act(async () => { if (danger && !confirm(`${t} ${p}?`)) return; await cmd(name, c); ok(`${t}: sent`); if (/^(de)?op /.test(c)) setTimeout(() => call("people", { name }).then(x => ppl = x), 800); }) }, t);
+    await dialog(p, [h("div.quick", {}, b("Survival", `gamemode survival ${p}`), b("Creative", `gamemode creative ${p}`), b("Spectator", `gamemode spectator ${p}`), b("Heal", `effect give ${p} minecraft:instant_health 1 10`)),
+      h("div.quick", {}, op ? b("Remove operator", `deop ${p}`) : b("Make operator", `op ${p}`), b("Kick", `kick ${p}`, true), b("Ban", `ban ${p}`, true))], { confirm: "Done", cancel: "" });
+  }
+  return { update(s) {
+    quick.querySelectorAll("button").forEach(b => b.disabled = !isUp(s));
+    const k = JSON.stringify([s.players, s.online, s.state, ppl.ops]); if (k === last) return; last = k;
+    pl.replaceChildren(s.players.length ? h("div.list", {}, s.players.map(p => h("div.item", {}, h("b.grow", {}, p, ppl.ops?.includes(p) && [" ", h("span.tag", {}, "operator")]), h("button", { onclick: act(() => player(p)) }, "Manage")))) : h("p.soft", {}, isUp(s) ? "Nobody is online." : "The server is not running."));
+  } };
+}
+const WORD = { join: "joined", leave: "left", start: "Server started", stop: "Server stopped" };
+function eventTable(ev) {
+  return h("table", {}, h("tbody", {}, ev.map(([t, k, p, x]) => h("tr", {}, h("td.soft.num.small", { style: "width:120px;white-space:nowrap" }, when(t)),
+    h("td", {}, k === "start" || k === "stop" ? h("span.soft", {}, WORD[k]) : [h("b", {}, p), " ", k === "chat" || k === "say" ? "said: " + x : k === "command" ? h("code", { style: "font-family:var(--mono);font-size:13px" }, x) : x || WORD[k]])))));
+}
+
+function lineEl(l) {
+  const m = l.match(/^(\[[\d:]+)( |\] \[[^\]]*\/)(INFO|WARN|ERROR|FATAL)?(.*)$/), c = /(\/| )(ERROR|FATAL)\]/.test(l) || /^\s+at |Exception/.test(l) ? "span.e" : /(\/| )WARN\]/.test(l) ? "span.w" : "span";
+  const i = l.indexOf("]: "); return m && i > 0 ? h(c, {}, h("span.t", {}, l.slice(1, 9) + "  "), l.slice(i + 3) + "\n") : h(c, {}, l + "\n");
+}
+// One live log at a time. Leaving a tab waits a moment, so it can't cancel the next tab's feed.
+let unfollowTimer;
+const follow = name => { clearTimeout(unfollowTimer); return call("subscribe", { name }); };
+const unfollow = () => { clearTimeout(unfollowTimer); unfollowTimer = setTimeout(() => call("subscribe", { name: "" }).catch(() => { }), 3000); };
+const past = {};
+function entry(name, placeholder, send, cls = "") {
+  const hist = past[name + cls] ||= []; let at = hist.length;
+  const i = h("input", { placeholder, maxLength: 600, "aria-label": placeholder, spellcheck: false, autocomplete: "off", onkeydown: e => {
+    if (e.key === "ArrowUp" && at > 0) { i.value = hist[--at]; e.preventDefault(); } else if (e.key === "ArrowDown" && at < hist.length) { i.value = hist[++at] || ""; e.preventDefault(); } } }), b = h("button.go", {}, "Send");
+  return { el: h("form.entry" + cls, { onsubmit: async e => { e.preventDefault(); const v = i.value.trim(); if (!v) return; b.disabled = true; try { await send(v); hist.push(v); at = hist.length; i.value = ""; } catch (x) { oops(x); } b.disabled = false; i.focus(); } }, i, b),
+    enable: on => { i.disabled = b.disabled = !on; i.placeholder = on ? placeholder : "Start the server to type here"; } };
+}
+function tabConsole(box, name) {
+  const log = h("pre.log", { tabIndex: 0, "aria-label": "Server console" }), en = entry(name, "Type a command, without the slash", v => cmd(name, v.replace(/^\//, "")));
+  const add = ls => { const low = log.scrollHeight - log.scrollTop - log.clientHeight < 40; log.append(...ls.filter(Boolean).map(lineEl)); while (log.childNodes.length > 3000) log.firstChild.remove(); if (low) log.scrollTop = log.scrollHeight; };
+  box.append(log, en.el);
+  follow(name).then(l => { add(l.length ? l : ["No log yet. It appears when the server starts."]); log.scrollTop = log.scrollHeight; }).catch(oops);
+  let on; return { log: e => { if (e.reset) log.replaceChildren(); add(e.lines); }, update: s => { if (on !== isUp(s)) en.enable(on = isUp(s)); }, leave: unfollow };
+}
+function tabChat(box, name) {
+  const c = h("div.chat", { tabIndex: 0 }), en = entry(name, "Write to everyone on the server", v => cmd(name, "say " + v), ".talk"); let any = false;
+  const fresh = (p, x) => Date.now() > until || !tail.includes(p + "\n" + x);
+  const add = (t, p, x, soft) => { const low = c.scrollHeight - c.scrollTop - c.clientHeight < 60; if (!any) { c.replaceChildren(); any = true; } c.append(h("p" + (soft ? ".soft" : ""), {}, h("time", {}, t), h(soft ? "span" : "b", {}, p), soft ? " " + x : ": " + x)); if (low) c.scrollTop = c.scrollHeight; };
+  const old = h("p.note", { hidden: true, style: "margin:0" }, "This server was started without Cyrillic support, so Cyrillic shows up as question marks. Restart it once to fix this. Messages already lost stay as they are.");
+  c.append(h("p.soft", {}, "No messages yet.")); box.append(old, c, en.el);
+  let ready = false, until = 0; const tail = [], early = []; // listen first, so nothing sent while the history loads is missed
+  follow(name).then(() => call("history", { name, days: 7 })).then(d => { for (const [t, k, p, x] of d.events.slice(-300)) if (p) { if (k === "chat" || k === "say") add(when(t), p, x); else if (k !== "command") add(when(t), p, x || WORD[k], true); } c.scrollTop = c.scrollHeight; tail.push(...d.events.slice(-12).map(x => x[2] + "\n" + x[3])); ready = true; until = Date.now() + 1500; for (const l of early) line(l); }).catch(oops);
+  const line = l => { const i = l.indexOf("]: "), t = l.slice(1, 6), m = l.slice(i + 3); let r;
+    if (r = m.match(/^(?:\[Not Secure\] )?<([^>]+)> (.*)/)) fresh(r[1], r[2]) && add(t, r[1], r[2]); else if (r = m.match(/^(?:\[Not Secure\] )?\[Server\] (.*)/)) fresh("Server", r[1]) && add(t, "Server", r[1]); else if (r = m.match(/^(\S+) (joined|left) the game$/)) add(t, r[1], r[2], true); };
+  let on; return { log: e => { for (const l of e.lines) ready ? line(l) : early.push(l); },
+    update: s => { old.hidden = !s.ascii; if (on !== isUp(s)) en.enable(on = isUp(s)); }, leave: unfollow };
+}
+
+const willStop = name => { const s = server(name); return isUp(s) ? ` The server stops for this and starts again${s.online ? `; ${s.players.join(", ") || "players"} will be disconnected` : ""}.` : ""; };
+async function resetWorld(name, seed0) {
+  const t = h("input", { required: true, pattern: name.replace(/[.*+?^${}()|[\]\\\-]/g, "\\$&"), autocomplete: "off", title: name }), k = h("input", { type: "checkbox", checked: true }), seed = h("input", { value: seed0, placeholder: "Random" });
+  if (!await dialog(`Reset the world of ${name}?`, [h("p", {}, `Builds, inventories, advancements and player statistics are deleted. A backup is made first.${willStop(name)}`), h("label.c", {}, k, h("span", {}, "Keep datapacks")), field("New seed", seed), field(`Type ${name} to confirm`, t)], { confirm: "Reset world", danger: true })) return;
+  await call("world_reset", { name, keep_datapacks: k.checked, seed: seed.value.trim() });
+}
+function tabWorlds(box, name) {
+  const load = () => call("worlds", { name }).then(draw).catch(oops);
+  box.append(h("p.soft", {}, "Loading worlds")); load();
+  function draw(d) {
+    box.replaceChildren(h("section", {}, h("div.row.wrap", {}, h("h2.grow", {}, "Worlds"), h("a.btn", { href: "#/seeds/" + encodeURIComponent(name) }, "Find a seed"), h("button", { onclick: act(addMap) }, "Add a map (.zip)")),
+      h("div.list", {}, d.worlds.map(w => h("div.item", {}, h("div.grow", {}, h("b", {}, w.name), " ", w.active && h("span.tag", {}, "In use"), h("p.small.soft", {}, w.modified ? `${size(w.size)}, saved ${when(w.modified)}` : "Created when the server starts")),
+        w.modified && h("button", { onclick: act(() => call("world_backup", { name, world: w.name })) }, "Back up"),
+        w.modified && h("button", { onclick: () => download(`${S.info.home}/${name}/${w.name}`) }, "Download"),
+        w.active ? w.modified && h("button.danger", { onclick: act(() => resetWorld(name, d.seed)) }, "Reset") : [h("button", { onclick: act(async () => { if (await sure(`Use ${w.name}?`, `${name} will load this world. The current one stays in the list.${willStop(name)}`, "Use this world", false)) await call("world_activate", { name, world: w.name }); }) }, "Use"),
+          h("button.danger", { onclick: act(async () => { if (!await sure(`Delete ${w.name}?`, "It moves to the trash in Storage, where you can restore it.", "Delete")) return; await call("world_delete", { name, world: w.name }); load(); }) }, "Delete")])))),
+      h("section", {}, h("h2", {}, "Backups"), d.backups.length ? h("div.list", {}, d.backups.map(b => h("div.item", {}, h("div.grow", {}, h("b", {}, when(b.time)), h("p.small.soft.cut", {}, `${size(b.size)}, ${b.kind === "auto" ? "made automatically before a change" : b.file}`)),
+        h("button", { onclick: act(async () => { if (await sure("Restore this backup?", `The world from ${when(b.time)} replaces the current one, which is backed up first.${willStop(name)}`, "Restore")) await call("world_restore", { name, path: b.path }); }) }, "Restore"),
+        h("button", { onclick: () => download(b.path) }, "Download"),
+        h("button.danger", { onclick: act(async () => { if (!await sure("Delete this backup?", "It moves to the trash in Storage.", "Delete")) return; await call("trash", { paths: [b.path] }); load(); }) }, "Delete")))) : h("p.soft", {}, "No backups yet. Resetting a world makes one automatically and keeps the last three.")));
+  }
+  async function addMap() {
+    const [f] = await pick(".zip"); if (!f) return;
+    const tmp = await upload(f), roots = await call("map_inspect", { path: tmp });
+    const root = h("select", {}, options(roots.map(r => [r, r.replace(/\/$/, "") || "(top of the zip)"]))), n = h("input", { required: true, pattern: "[A-Za-z0-9_][A-Za-z0-9_. \\-]{0,60}", title: "Latin letters, digits, spaces, dots, - and _", value: (roots[0].split("/").slice(-2)[0] || f.name.replace(/\.zip$/i, "")).replace(/[^A-Za-z0-9_.-]+/g, "_").replace(/^[^A-Za-z0-9_]+/, "") || "map" }), use = h("input", { type: "checkbox", checked: true });
+    if (!await dialog("Add this map", [roots.length > 1 && field("World in the zip", root), field("World name", n), h("label.c", {}, use, h("span", {}, "Use it now.", h("span.soft", {}, willStop(name)))), h("p.small.soft", {}, `Maps usually need the Minecraft version they were made for. ${name} runs ${server(name).version}.`)], { confirm: "Add map" })) return;
+    await call("map_import", { name, path: tmp, world: n.value.trim(), root: root.value, activate: use.checked });
+  }
+  return { done: load };
+}
+
+// ---------------------------------------------------------------- seed search
+// The search runs in seeds.js on this computer, never on the laptop.
+const SEED_VERSIONS = ["26.4", "26.3", "26.2", "26.1", "1.21.11", "1.21.9", "1.21.6", "1.21.5", "1.21.4", "1.21.3", "1.21.1", "1.20.6", "1.19.4", "1.19.2", "1.18.2", "1.17.1", "1.16.5", "1.16.1", "1.15.2", "1.14.4", "1.13.2"];
+const vnum = v => { const [a, b = 0, c = 0] = v.split(".").map(Number); return a * 1e6 + b * 1e3 + c; };
+/** The rules a version uses: the first known version that is the same or newer, within the same series. */
+function seedRules(v) {
+  if (!v || vnum(v) < vnum("1.13")) return null;
+  const series = x => x.split(".").slice(0, 2).join("."), same = SEED_VERSIONS.filter(x => series(x) === series(v)).reverse();
+  return same.find(x => vnum(x) >= vnum(v)) || same.pop() || (vnum(v) > vnum(SEED_VERSIONS[0]) ? SEED_VERSIONS[0] : null);
+}
+const PLACES = { desert_pyramid: "Desert temple", jungle_pyramid: "Jungle temple", swamp_hut: "Witch hut", monument: "Ocean monument", mansion: "Woodland mansion", fortress: "Nether fortress", bastion_remnant: "Bastion", ruined_portal_nether: "Ruined portal (Nether)" };
+const NETHER = ["fortress", "bastion_remnant", "ruined_portal_nether", "nether_wastes", "soul_sand_valley", "crimson_forest", "warped_forest", "basalt_deltas"];
+const place = id => PLACES[id] || (id[0].toUpperCase() + id.slice(1)).replace(/_/g, " ");
+const Seeds = { target: "", want: [], found: [], tried: 0, time: 0 };
+
+function pageSeeds(name) {
+  const Z = Seeds, box = h("div", {}), m = $("main"); let workers = [], list = [], lister, t0 = 0, error = "";
+  const servers = (S.status?.servers || []).filter(s => seedRules(s.version));
+  if (name) Z.target = "s:" + name;
+  if (Z.target.startsWith("s:") ? !servers.some(s => "s:" + s.name === Z.target) : !Z.target) Z.target = servers[0] ? "s:" + servers[0].name : "v:" + SEED_VERSIONS[0];
+  const target = () => Z.target.startsWith("s:") ? server(Z.target.slice(2)) : null, version = () => target()?.version || Z.target.slice(2);
+  const sel = h("select", { onchange: e => { stop(); history.replaceState(null, "", "#/seeds"); Z.target = e.target.value; clear(); loadList(); } },
+    servers.length > 0 && h("optgroup", { label: "Your servers" }, options(servers.map(s => ["s:" + s.name, `${s.name} (${s.version})`]), Z.target)),
+    h("optgroup", { label: "A new server" }, options(SEED_VERSIONS.map(v => ["v:" + v, "Minecraft " + v]), Z.target)));
+  const names = h("datalist", { id: "places" }), input = h("input", { placeholder: "Village, cherry grove, bastion", autocomplete: "off" }); input.setAttribute("list", "places");
+  const chosen = h("div", {}), go = h("button.go", { onclick: () => workers.length ? stop() : search() }), state = h("p.small.soft", { role: "status" }), results = h("div", {}), note = h("p.small.soft", {});
+  m.append(h("div.page", {}, h("div.head", {}, h("h1", {}, "Find a seed")), box));
+  box.append(h("section", {}, field("World for", sel), h("form", { style: "margin:16px 0", onsubmit: e => { e.preventDefault(); add(); } }, h("div.row", { style: "align-items:flex-end" }, h("div.grow", {}, field("Structure or biome", input)), h("button", {}, "Add"))), names, chosen,
+    h("div.row.wrap", { style: "margin-top:16px" }, go, state)), h("section", {}, results), note);
+  input.addEventListener("input", e => { if (e.inputType === "insertReplacementText" || !e.inputType) { if (list.some(p => p.label === input.value)) add(); } });
+
+  const clear = () => { Z.found = []; Z.tried = Z.time = 0; error = ""; };
+  function loadList() {
+    lister?.terminate(); lister = new Worker("/seeds.js"); list = [];
+    lister.onmessage = ({ data }) => {
+      lister.terminate(); if (data.error) return oops(new Fail(data.error));
+      list = data.list.filter(p => !/^end_|^nether_fossil$/.test(p[2])).map(([kind, id, key]) => ({ kind, id, key, label: place(key) }));
+      for (const p of list) if (p.kind && list.some(q => !q.kind && q.label === p.label)) p.label += " (biome)";
+      list.sort((a, b) => a.label.localeCompare(b.label));
+      names.replaceChildren(...list.map(p => h("option", { value: p.label }, p.kind ? "Biome" : "Structure")));
+      const lost = Z.want.filter(w => !list.some(p => p.key === w.key && p.kind === w.kind));
+      if (lost.length) { ok(`Not in Minecraft ${version()}: ${lost.map(w => w.label).join(", ")}`); Z.want = Z.want.filter(w => !lost.includes(w)); }
+      for (const w of Z.want) w.id = list.find(p => p.key === w.key && p.kind === w.kind).id;
+      draw();
+    };
+    lister.postMessage({ job: "list", version: seedRules(version()) }); draw();
+  }
+  function add() {
+    const q = input.value.trim().toLowerCase(); if (!q || !list.length) return;
+    const norm = s => s.toLowerCase(), hits = list.filter(p => norm(p.label).includes(q) || p.key.replace(/_/g, " ").includes(q)), exact = hits.find(p => norm(p.label) === q || p.key.replace(/_/g, " ") === q);
+    const p = exact || (hits.length === 1 && hits[0]);
+    if (!p) return oops(new Fail(hits.length ? `Which one: ${hits.slice(0, 8).map(x => x.label).join(", ")}?` : `Minecraft ${version()} has no structure or biome called "${input.value.trim()}"`));
+    input.value = ""; input.focus();
+    if (Z.want.some(w => w.key === p.key && w.kind === p.kind)) return;
+    if (Z.want.length === 10) return oops(new Fail("Ten places at once is the limit"));
+    stop(); clear(); Z.want.push({ ...p, radius: p.key === "stronghold" ? 2000 : Z.want.at(-1)?.key !== "stronghold" && Z.want.at(-1)?.radius || 500 }); draw();
+  }
+  function search() {
+    if (!Z.want.length) return input.focus();
+    const bad = chosen.querySelector("input:invalid"); if (bad) return bad.reportValidity();
+    if (Z.found.length % 5 === 0) Z.goal = Z.found.length + 5;
+    error = ""; t0 = performance.now();
+    const n = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1));
+    workers = [...Array(n)].map(() => {
+      const w = new Worker("/seeds.js");
+      w.onerror = () => { error = "The seed search could not start. Restart the app."; stop(); };
+      w.onmessage = ({ data }) => {
+        if (!workers.includes(w)) return;
+        if (data.error) { error = data.error; return stop(); }
+        Z.tried += data.tried;
+        if (data.found && !Z.found.some(f => f.seed === data.found.seed)) { Z.found.push(data.found); if (Z.found.length >= Z.goal) return stop(); draw(); }
+      };
+      w.postMessage({ job: "search", version: seedRules(version()), conds: Z.want.map(({ kind, id, radius }) => ({ kind, id, radius })) });
+      return w;
+    });
+    draw();
+  }
+  function stop() { if (workers.length) { workers.forEach(w => w.terminate()); workers = []; Z.time += performance.now() - t0; } draw(); }
+  function status() {
+    const on = workers.length > 0, sec = (Z.time + (on ? performance.now() - t0 : 0)) / 1000;
+    go.textContent = on ? "Stop" : Z.found.length ? "Find more" : "Search"; go.disabled = !Z.want.length;
+    state.textContent = error || (!Z.want.length ? "Add at least one structure or biome." : on ? `Searching, ${Z.tried.toLocaleString("en-GB")} seeds checked in ${Math.round(sec)} s.${!Z.found.length && sec > 60 ? " This combination is rare. A larger distance helps most." : ""}`
+      : Z.tried ? `${Z.tried.toLocaleString("en-GB")} seeds checked.` : "");
+  }
+  function draw() {
+    chosen.replaceChildren(Z.want.length ? h("div.list", {}, Z.want.map(w => h("div.item", {}, h("div.grow", {}, h("b", {}, w.label), h("p.small.soft", {}, NETHER.includes(w.key) ? "Counted in the Nether, from where a portal at spawn leads" : w.key === "stronghold" ? "Never closer than about 1,200 blocks" : w.kind ? "Biome" : "Structure")),
+      h("label.row.small", {}, "within ", h("input.num", { type: "number", min: w.key === "stronghold" ? 1200 : 16, max: w.key === "stronghold" ? 3000 : 2000, required: true, value: w.radius, style: "width:92px", "aria-label": `Distance to ${w.label} in blocks`, oninput: e => { if (e.target.validity.valid) { const v = Math.round(+e.target.value); if (workers.length) { workers.forEach(x => x.terminate()); workers = []; } w.radius = v; clear(); drawFound(); } } }), " blocks"),
+      h("button", { "aria-label": `Remove ${w.label}`, onclick: () => { stop(); clear(); Z.want = Z.want.filter(x => x !== w); draw(); } }, "Remove")))) : "");
+    drawFound();
+  }
+  function drawFound() {
+    status();
+    results.replaceChildren(...Z.found.map(f => h("div.item", {}, h("div.grow", {}, h("b.num", {}, f.seed), h("p.small.soft", {}, `Spawn is near X ${f.spawn[0]}, Z ${f.spawn[1]}`), Z.want.map((w, i) => {
+      const [x, y, z] = f.at[i], k = NETHER.includes(w.key) ? 8 : 1;
+      return h("p.small", {}, `${w.label}: X ${x}, ${y ? `Y ${y}, ` : ""}Z ${z}${k > 1 ? " in the Nether" : ""}, ${Math.round(Math.hypot(x - f.spawn[0] / k, z - f.spawn[1] / k))} blocks away`);
+    })), h("button", { onclick: act(async () => { await navigator.clipboard.writeText(f.seed); ok("Seed copied"); }) }, "Copy"),
+      target() ? h("button", { onclick: act(() => resetWorld(target().name, f.seed)) }, "Reset world with it") : h("button", { onclick: act(() => createServer({ seed: f.seed, version: version() })) }, "New server"))));
+    results.className = Z.found.length ? "list" : "";
+    const v = version(), rules = seedRules(v);
+    note.textContent = `Distances are measured from the spawn point. The search runs on this computer, not on the laptop.${vnum(v) > vnum(SEED_VERSIONS[0]) ? ` Minecraft ${v} is newer than this search knows, so it uses the rules of ${rules}: check a seed before you rely on it.` : ""} Datapacks that change world generation make the results wrong.`;
+  }
+  loadList();
+  const tick = setInterval(() => { if (workers.length) status(); }, 500);
+  const early = !S.status;                         // opened before the server list arrived
+  return { update: () => { if (early && S.status) route(); }, leave: () => { stop(); lister?.terminate(); clearInterval(tick); } };
+}
+
+const toggle = (on, label, fn) => h("label.c", { style: "align-items:center" }, h("input", { type: "checkbox", checked: on, "aria-label": label, style: "margin:0", onchange: async e => { e.target.disabled = true; try { await fn(e.target.checked); } catch (x) { e.target.checked = !e.target.checked; oops(x); } e.target.disabled = false; } }));
+/** Search box that finds plugins or datapacks on the internet and installs the build for this server. */
+function finder(name, kind) {
+  const what = kind + "s", q = h("input", { type: "search", placeholder: kind === "plugin" ? "Plugin name, for example LuckPerms" : "Datapack name, for example Terralith", "aria-label": `Search ${what} by name`, maxLength: 100, spellcheck: false, autocomplete: "off" }), b = h("button.go", {}, "Search"), out = h("div", { "aria-live": "polite" });
+  let last = "", n = 0;
+  const count = x => x >= 1e6 ? (x / 1e6).toFixed(1) + "M" : x >= 1e3 ? Math.round(x / 1e3) + "K" : String(x);
+  const install = r => act(async () => {
+    if (r.installed && !await sure(`Update ${r.title}?`, `The newest version for this server replaces the installed one. ${kind === "plugin" ? "The old .jar goes to the trash and its settings stay." : "The old file goes to the trash if it came from this search."}`, "Update", false)) return;
+    await call("addon_install", { name, kind, source: r.source, id: r.id, title: r.title });
+  });
+  const key = act(async () => {
+    const i = h("input", { type: "password", autocomplete: "off" });
+    if (!await dialog("CurseForge API key", [h("p", {}, "CurseForge lets apps search and download only with a personal key. Create one at ", h("a", { href: "https://console.curseforge.com/", target: "_blank", rel: "noreferrer" }, "console.curseforge.com"), ", then paste it here. It is stored on the laptop."), field("API key", i, "Leave empty to turn CurseForge off")], { confirm: "Save" })) return;
+    await call("curseforge_key", { key: i.value }); ok("Saved"); search();
+  });
+  function draw(d) {
+    out.replaceChildren(...[...d.problems.map(p => h("p.small.warn", { style: "margin-top:10px" }, p + ".")),
+      d.results.length ? h("div.list", {}, d.results.map(r => h("div.item", {}, h("div.grow", {}, h("a.t", { href: r.page, target: "_blank", rel: "noreferrer", title: "Open its page" }, r.title), " ", h("span.tag", {}, r.site), r.installed && [" ", h("span.tag", {}, "Installed")],
+        h("p.small.soft.cut", { title: r.info }, r.info), h("p.small.soft", {}, [r.author && "by " + r.author, count(r.downloads) + " downloads"].filter(Boolean).join(", "), r.block && h("span.warn", {}, ". " + r.block))),
+        r.block ? h("a.btn", { href: r.page, target: "_blank", rel: "noreferrer" }, "Open page") : h("button", { onclick: install(r) }, r.installed ? "Update" : "Install"))))
+        : h("p.soft", { style: "margin-top:12px" }, `Nothing found for ${d.version} on ${d.sites.join(", ") || "any site"}. Check the spelling, or try a shorter name.`),
+      h("div.row.wrap.small.soft", { style: "margin-top:8px" }, `Shown for Minecraft ${d.version}, from ${d.sites.join(", ")}.`, h("button.flat.small", { onclick: key }, d.key ? "Change CurseForge key" : "Add CurseForge"), h("button.flat.small", { onclick: () => { last = ""; n++; q.value = ""; out.replaceChildren(); } }, "Close"))].filter(Boolean));
+  }
+  async function search(quiet) {
+    const m = ++n; if (!quiet) { b.disabled = true; out.replaceChildren(h("p.soft", { style: "margin-top:12px" }, "Searching")); }
+    try { const d = await call("addon_search", { name, kind, query: last }); if (m === n) draw(d); }
+    catch (e) { if (m === n && !quiet) { out.replaceChildren(); oops(e); } } finally { b.disabled = false; }
+  }
+  return { el: h("div.find", {}, h("form", { onsubmit: e => { e.preventDefault(); last = q.value.trim(); if (last) search(); } }, q, b), out),
+    again: () => { if (last) search(true); } };
+}
+function tabDatapacks(box, name) {
+  const find = finder(name, "datapack"), load = () => call("datapacks", { name }).then(draw).catch(oops); load();
+  const add = async files => { for (const f of files) { try { ok(await call("datapack_add", { name, path: await upload(f), filename: f.name })); } catch (e) { oops(new Fail(`${f.name}: ${e.message}`)); } } load(); };
+  dropzone(box, add);
+  function draw(d) {
+    box.replaceChildren(h("div.head", {}, h("div.grow", {}, h("h2", {}, "Datapacks"), h("p.small.soft", {}, `In the world ${d.world}. Changes apply right away while the server runs. World generation packs need a new world.`)), h("button.go", { onclick: act(async () => add(await pick(".zip", true))) }, "Add datapacks (.zip)")), find.el,
+      d.packs.length ? h("div.list", {}, d.packs.map(p => h("div.item", {}, toggle(p.enabled, "Enable " + p.name, async on => { ok(await call("datapack_toggle", { name, pack_name: p.name, enabled: on })); load(); }),
+        h("div.grow" + (p.enabled ? "" : ".soft"), {}, h("b", {}, p.name.replace(/\.zip$/, "")), h("p.small.soft", {}, p.broken ? h("span.bad", {}, "Broken: pack.mcmeta can't be read") : p.info || size(p.size))),
+        h("button.danger", { onclick: act(async () => { if (!await sure(`Delete ${p.name}?`, "It moves to the trash in Storage.", "Delete")) return; ok(await call("datapack_delete", { name, pack_name: p.name, enabled: p.enabled })); load(); }) }, "Delete")))) : h("p.empty", {}, "No datapacks in this world. Search for one by name, or drop .zip files here."));
+  }
+  return { done: () => { load(); find.again(); } };
+}
+function tabPlugins(box, name) {
+  let dirty = false; const find = finder(name, "plugin"), load = () => call("plugins", { name }).then(draw).catch(oops); load();
+  const touched = () => { if (isUp(server(name))) dirty = true; load(); };
+  const add = async files => { for (const f of files) { try { await call("plugin_add", { name, path: await upload(f), filename: f.name }); ok(f.name + " was added"); } catch (e) { oops(new Fail(`${f.name}: ${e.message}`)); } } touched(); };
+  dropzone(box, add);
+  function draw(l) {
+    box.replaceChildren(...[h("div.head", {}, h("div.grow", {}, h("h2", {}, "Plugins"), h("p.small.soft", {}, "Changes apply after a restart.")), h("button.go", { onclick: act(async () => add(await pick(".jar", true))) }, "Add plugins (.jar)")), find.el,
+      dirty && h("div.note.row", { style: "margin-bottom:14px" }, h("span.grow", {}, "Restart the server to apply your changes."), h("button", { onclick: ev => { dirty = false; restart(server(name))(ev); load(); } }, "Restart")),
+      l.length ? h("div.list", {}, l.map(p => h("div.item", {}, toggle(p.enabled, "Enable " + p.title, async on => { await call("plugin_toggle", { name, folder: p.folder, file: p.file, enabled: on }); touched(); }),
+        h("div.grow" + (p.enabled ? "" : ".soft"), {}, h("b", {}, p.title), " ", h("span.soft.small", {}, p.version), h("p.small.soft.cut", {}, p.broken ? h("span.bad", {}, "Not a readable plugin") : p.info || p.file)),
+        h("button.danger", { onclick: act(async () => { if (!await sure(`Delete ${p.title}?`, "The .jar moves to the trash. The plugin's settings folder stays.", "Delete")) return; await call("plugin_delete", { name, folder: p.folder, file: p.file }); touched(); }) }, "Delete")))) : h("p.empty", {}, "No plugins yet. Search for one by name, or drop .jar files here.")].filter(Boolean));
+  }
+  return { done: j => { if (/Restart the server to use it$/.test(j.text || "")) dirty = true; load(); find.again(); } };
+}
+
+function tabHistory(box, name) {
+  let days = 7, kind = "";
+  const sel = h("select", { style: "width:auto", "aria-label": "Period", onchange: () => { days = +sel.value; load(); } }, options([[1, "Last 24 hours"], [7, "Last 7 days"], [30, "Last 30 days"], [0, "Everything"]].map(([a, b]) => [String(a), b]), "7")),
+    ks = h("select", { style: "width:auto", "aria-label": "Show", onchange: () => { kind = ks.value; drawEv(); } }, options([["", "Everything"], ["join leave", "Joins and leaves"], ["event advancement", "Deaths and advancements"], ["chat say", "Chat"], ["command", "Commands"], ["start stop", "Server"]])), chart = h("div", {}), evs = h("div", {}); let data;
+  box.append(h("section", {}, h("div.row.wrap", {}, h("h2.grow", {}, "Who played when"), sel), chart), h("section", {}, h("div.row.wrap", {}, h("h2.grow", {}, "What happened"), ks), evs));
+  const load = () => call("history", { name, days }).then(d => { data = d; chart.replaceChildren(gantt(d)); drawEv(); }).catch(oops); load();
+  function drawEv() { const e = data.events.filter(x => !kind || kind.split(" ").includes(x[1])).slice(-400).reverse(); evs.replaceChildren(e.length ? eventTable(e) : h("p.soft", {}, "Nothing in this period.")); }
+}
+function gantt({ sessions }) {
+  if (!sessions.length) return h("p.soft", {}, "Nobody played in this period.");
+  const tot = {}; sessions.forEach(([p, a, b]) => tot[p] = (tot[p] || 0) + b - a);
+  const ps = Object.keys(tot).sort((a, b) => tot[b] - tot[a]), t0 = Math.min(...sessions.map(s => s[1])), t1 = Math.max(...sessions.map(s => s[2])), pad = Math.max(60, (t1 - t0) * .01), A = t0 - pad, B = t1 + pad;
+  const W = 1000, L = 170, R = 34, H = ps.length * R + 58, x = t => L + (t - A) / (B - A) * (W - L - 8), NS = "http://www.w3.org/2000/svg";
+  const e = (t, a, txt) => { const n = document.createElementNS(NS, t); for (const k in a) n.setAttribute(k, a[k]); if (txt != null) n.textContent = txt; return n; };
+  const svg = e("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Play sessions per player" }), ev = sessions.flatMap(([, a, b]) => [[a, 1], [b, -1]]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let n = 0, prev, both = 0; for (const [t, d] of ev) { if (n > 1 && t > prev) { both += t - prev; svg.append(e("rect", { x: x(prev), width: Math.max(.5, x(t) - x(prev)), y: 0, height: ps.length * R, fill: "#e3a83c", opacity: .28 })); } n += d; prev = t; }
+  const steps = [300, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800, 1209600, 2592000], st = steps.find(s => (B - A) / s <= 8) || 7776000, off = new Date(A * 1000).getTimezoneOffset() * 60;
+  let day = ""; for (let t = Math.ceil((A - off) / st) * st + off; t < B; t += st) { const d = new Date(t * 1000), ds = d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }); svg.append(e("line", { x1: x(t), x2: x(t), y1: 0, y2: ps.length * R, stroke: "currentColor", opacity: .15 }));
+    const tm = st < 86400 ? d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : ds; svg.append(e("text", { x: x(t), y: ps.length * R + 18, "text-anchor": "middle", class: "ax" }, tm)); if (st < 86400 && ds !== day) { svg.append(e("text", { x: x(t), y: ps.length * R + 34, "text-anchor": "middle", class: "ax" }, ds)); day = ds; } }
+  const col = ["#3a7fb5", "#c4583a", "#3f9160", "#8a63b0", "#b08a1e", "#3b9c9c", "#b04f7e", "#6b7b8a"];
+  ps.forEach((p, i) => { svg.append(e("text", { x: 0, y: i * R + 21, "font-weight": 600 }, p.slice(0, 14)), e("text", { x: L - 10, y: i * R + 21, "text-anchor": "end", class: "ax" }, dur(tot[p])));
+    for (const [q, a, b] of sessions) if (q === p) { const r = e("rect", { x: x(a), y: i * R + 6, width: Math.max(2, x(b) - x(a)), height: R - 12, fill: col[i % 8] }); r.append(e("title", {}, `${p}: ${when(a)} to ${when(b)}, ${dur(b - a)}`)); svg.append(r); } });
+  return h("div", {}, h("p", { style: "margin-bottom:10px" }, both ? `Two or more players were online together for ${dur(both)}, shown in yellow.` : "Players were never online at the same time."), h("div.gantt", {}, svg));
+}
+
+const SET = [["motd", "Text in the server list"], ["max-players", "Player limit", "n"], ["gamemode", "Game mode", ["survival", "creative", "adventure", "spectator"]], ["difficulty", "Difficulty", ["peaceful", "easy", "normal", "hard"]], ["view-distance", "View distance (chunks)", "n"], ["simulation-distance", "Simulation distance (chunks)", "n"], ["spawn-protection", "Spawn protection (blocks)", "n"], ["level-seed", "Seed for new worlds"], ["resource-pack", "Resource pack link"], ["server-port", "Port", "n"],
+  ["pvp", "Players can hurt each other", "b"], ["hardcore", "Hardcore", "b"], ["white-list", "Only players on the whitelist", "b"], ["allow-flight", "Allow flying in survival", "b"], ["enable-command-block", "Command blocks", "b"], ["allow-nether", "Nether", "b"], ["force-gamemode", "Reset game mode when a player joins", "b"], ["online-mode", "Check Minecraft accounts", "b"]];
+function tabSettings(box, name, s0) {
+  const load = () => call("settings", { name }).then(draw).catch(oops); load();
+  function draw(p) {
+    const inp = {}, text = [], bools = [], s = server(name) || s0;
+    for (const [k, t, type] of SET) { if (!(k in p) && k !== "motd") continue; const v = p[k] ?? "";
+      if (type === "b") { inp[k] = h("input", { type: "checkbox", checked: v === "true" }); bools.push(h("label.c", {}, inp[k], h("span", {}, t, k === "online-mode" && [h("br"), h("span.small.soft", {}, "Off: anyone who can reach the server can join under any name, including yours")]))); }
+      else { inp[k] = Array.isArray(type) ? h("select", {}, options(type.includes(v) ? type : [v, ...type], v)) : h("input", { value: v, ...(type === "n" && { type: "number", min: 0 }) }); text.push(field(t, inp[k])); } }
+    const save = async again => {
+      const ch = {}; for (const k in inp) { const v = inp[k].type === "checkbox" ? String(inp[k].checked) : inp[k].value; if (v !== (p[k] ?? "")) ch[k] = v; }
+      if (Object.keys(ch).length) { await call("settings_set", { name, changes: ch }); Object.assign(p, ch); }
+      if (again) await restart(server(name))(); else ok(Object.keys(ch).length ? "Saved. Settings apply when the server starts" : "Nothing to save");
+    };
+    const jar = h("select", { onchange: act(async () => { await call("set_jar", { name, jar: jar.value }); ok("Saved. Used at the next start"); }) }, options(s.jars, s.jar));
+    box.replaceChildren(h("section", {}, h("h2", {}, "Game"), h("div.grid2", {}, text), h("div.grid2", { style: "margin-top:20px" }, bools), h("div.row.wrap", { style: "margin-top:20px" }, h("button.go", { onclick: act(() => save()) }, "Save"), isUp(s) && h("button", { onclick: act(() => save(true)) }, "Save and restart"), h("button.flat", { onclick: act(() => edit(`${S.info.home}/${name}/server.properties`, load)) }, "Edit all settings as text"))),
+      h("section", {}, h("h2", {}, "This server"), h("div.grid2", {}, field("Paper file", jar),
+        h("div", {}, h("label.c", { style: "margin-top:26px" }, h("input", { type: "checkbox", checked: s.boot, onchange: async e => { try { await call("set_boot", { name: e.target.checked ? name : null }); ok(e.target.checked ? `${name} waits for players after the laptop starts` : "No server starts with the laptop"); refresh(); } catch (x) { oops(x); } } }), h("span", {}, "Wait for players when the laptop starts", h("br"), h("span.small.soft", {}, "Only one server can do this"))))),
+        h("div.row.wrap", { style: "margin-top:16px" }, h("button", { onclick: () => go("files/" + encodeURIComponent(`${S.info.home}/${name}`)) }, "Open folder"),
+          isUp(s) && h("button.danger", { onclick: act(async () => { if (await sure(`Force ${name} to stop?`, "Use this only if the normal stop does not work. The last few minutes of the world may be lost.", "Force stop")) await call("stop", { name, force: true }); }) }, "Force stop"),
+          h("button.danger", { onclick: act(async () => { const t = h("input", { required: true, autocomplete: "off", pattern: name.replace(/[.*+?^${}()|[\]\\\-]/g, "\\$&"), title: name }); if (!await dialog(`Delete ${name}?`, [h("p", {}, "The whole server, with its worlds and plugins, moves to the trash in Storage. You can restore it from there."), field(`Type ${name} to confirm`, t)], { confirm: "Delete server", danger: true })) return; await call("server_delete", { name }); go("servers"); refresh(); }) }, "Delete server"))));
+  }
+}
+
+// ---------------------------------------------------------------- storage
+function dropzone(el, fn) {
+  let n = 0; const on = e => [...(e.dataTransfer?.types || [])].includes("Files");
+  el.addEventListener("dragenter", e => { if (on(e)) { n++; el.classList.add("drop"); } }); el.addEventListener("dragleave", e => { if (on(e) && --n <= 0) { n = 0; el.classList.remove("drop"); } });
+  el.addEventListener("dragover", e => on(e) && e.preventDefault()); el.addEventListener("drop", e => { if (!on(e)) return; e.preventDefault(); n = 0; el.classList.remove("drop"); fn([...e.dataTransfer.files]); });
+}
+addEventListener("dragover", e => e.preventDefault()); addEventListener("drop", e => e.preventDefault());
+async function edit(path, then) {
+  const f = await call("text_read", { path }), t = h("textarea", { value: f.text, spellcheck: false, readOnly: !f.writable, "aria-label": path });
+  if (!await dialog(path.split("/").pop(), t, { wide: true, confirm: f.writable && "Save", cancel: f.writable ? "Cancel" : "Close" })) return;
+  try { await call("text_write", { path, text: t.value.replace(/\r\n/g, "\n"), mtime: f.mtime }); ok("Saved"); then?.(); }
+  catch (e) { oops(e); }
+}
+const ICON = d => { const i = h("span.ico", { "aria-hidden": "true" }); i.innerHTML = d ? '<svg viewBox="0 0 18 15" width="18" height="15"><path fill="#cf9a3a" d="M0 1h7l2 2h9v12H0z"/><path fill="#e8b955" d="M0 5h18v10H0z"/></svg>' : '<svg viewBox="0 0 18 15" width="18" height="15"><path fill="none" stroke="currentColor" opacity=".55" d="M3.5.5h7l4 4v10h-11zM10.500.5v4h4"/></svg>'; return i; };
+const TEXT = /\.(txt|log|json|ya?ml|properties|sh|py|toml|cfg|conf|ini|md|mcmeta|mcfunction|csv|service|env|bat|js|html|css|xml)$|^\.[a-z_]+$/i;
+function pageFiles(path) {
+  const box = h("div.page", {}), H = S.info.home; $("main").append(box);
+  if (path === "trash") return trash(box); if (path === "cleanup") return clean(box);
+  path = path || S.info.files; const P = (a, b) => (a === "/" ? "" : a) + "/" + b, open = p => go("files/" + encodeURIComponent(p));
+  let data, sort = ["name", 1]; const chosen = new Set();
+  const load = () => call("ls", { path }).then(d => { data = d; path = d.path; chosen.clear(); draw(); }).catch(e => { box.replaceChildren(h("h1", {}, "Storage"), h("p.empty.bad", {}, e.message), h("button", { onclick: () => open(S.info.files) }, "Go to My files")); });
+  const add = async fs => { for (const f of fs) { try { await call("upload_done", { tmp: await upload(f), path: P(path, f.name) }); ok(f.name + " was uploaded"); } catch (e) { oops(new Fail(`${f.name}: ${e.message}`)); } } load(); };
+  dropzone(box, fs => data?.writable ? add(fs) : oops(new Fail("You can't add files to this folder")));
+  const spots = [["My files", S.info.files], ["Backups", H + "/backups"], ["Home folder", H], ["Whole laptop", "/"]];
+  function draw() {
+    const its = data.items.sort((a, b) => b.dir - a.dir || (sort[0] === "name" ? a.name.localeCompare(b.name, undefined, { numeric: true }) : a[sort[0]] - b[sort[0]]) * sort[1]), hid = box.hid, list = its.filter(i => hid || !i.name.startsWith("."));
+    const parts = path.split("/").filter(Boolean), th = (k, t, c = "") => h("th" + c, {}, h("button.flat", { style: "padding:0;min-height:0;font-weight:550", onclick: () => { sort = [k, sort[0] === k ? -sort[1] : k === "name" ? 1 : -1]; draw(); } }, t + (sort[0] === k ? (sort[1] > 0 ? " ↑" : " ↓") : ""))), sel = () => [...chosen].map(n => P(path, n));
+    const bar = h("div.row.wrap", { style: "min-height:42px;margin:8px 0" });
+    const tools = () => bar.replaceChildren(...[!chosen.size ? [data.writable && h("button.go", { onclick: act(async () => add(await pick("", true))) }, "Upload"), data.writable && h("button", { onclick: act(async () => { const n = h("input", { required: true }); if (await dialog("New folder", field("Name", n), { confirm: "Create" })) { await call("mkdir", { path, name: n.value.trim() }); load(); } }) }, "New folder"),
+        h("label.c", { style: "margin-left:auto" }, h("input", { type: "checkbox", checked: !!hid, onchange: e => { box.hid = e.target.checked; draw(); } }), "Show hidden files")]
+      : [h("b", {}, `${chosen.size} selected`), h("button", { onclick: () => sel().forEach((p, i) => setTimeout(download, i * 700, p)) }, "Download"),
+        chosen.size === 1 && h("button", { onclick: act(async () => { const [o] = chosen, n = h("input", { value: o, required: true }); if (await dialog("Rename", field("New name", n), { confirm: "Rename" }) && n.value.trim() !== o) { await call("rename", { path: P(path, o), name: n.value.trim() }); load(); } }) }, "Rename"),
+        chosen.size === 1 && /\.zip$/i.test([...chosen][0]) && h("button", { onclick: act(() => call("extract", { path: sel()[0] })) }, "Unzip"),
+        h("button", { onclick: act(async () => { const to = await folder(path); if (to) { await call("move", { paths: sel(), to }); load(); } }) }, "Move"),
+        chosen.size === 1 && data.items.find(i => i.name === [...chosen][0])?.dir && h("button", { onclick: act(async () => ok(`${[...chosen][0]}: ${size(await call("size", { path: sel()[0] }))}`)) }, "Folder size"),
+        h("button.danger", { onclick: act(async () => { if (!await sure(chosen.size === 1 ? `Delete ${[...chosen][0]}?` : `Delete ${chosen.size} items?`, "They move to the trash, where you can restore them.", "Delete")) return; try { await call("trash", { paths: sel() }); } finally { load(); } }) }, "Delete")]].flat().filter(Boolean));
+    tools();
+    box.replaceChildren(h("div.head", {}, h("h1", {}, "Storage"), h("a.btn", { href: "#/files/cleanup" }, "Free up space"), h("a.btn", { href: "#/files/trash" }, "Trash")),
+      h("div.shortcuts", {}, spots.map(([t, p]) => h("button" + (p === path ? ".go" : ""), { onclick: () => open(p) }, t)), h("select", { "aria-label": "Server folders", style: "width:auto", onchange: e => e.target.value && open(e.target.value) }, h("option", { value: "" }, "Server folders"),
+        (S.status?.servers || []).map(s => h("optgroup", { label: s.name }, [["", "Everything"], ["/" + s.level, "World"], ["/plugins", "Plugins"], [`/${s.level}/datapacks`, "Datapacks"], ["/logs", "Logs"]].map(([d, t]) => h("option", { value: `${H}/${s.name}${d}`, selected: path === `${H}/${s.name}${d}` }, `${s.name}: ${t}`)))))),
+      h("div.crumbs", {}, h("button.flat", { onclick: () => open("/") }, "Laptop"), parts.map((p, i) => ["/", h("button.flat", { onclick: () => open("/" + parts.slice(0, i + 1).join("/")) }, p)])), bar,
+      list.length ? h("table.files", {}, h("thead", {}, h("tr", {}, h("th", {}, h("input", { type: "checkbox", "aria-label": "Select all", onchange: e => { list.forEach(i => e.target.checked ? chosen.add(i.name) : chosen.delete(i.name)); box.querySelectorAll("tbody input").forEach(c => c.checked = e.target.checked); tools(); } })), th("name", "Name"), th("size", "Size", ".r"), th("time", "Changed", ".hide"))),
+        h("tbody", {}, list.map(i => { const go1 = act(async () => { const p = P(path, i.name); if (i.dir) open(p); else if (TEXT.test(i.name)) await edit(p, load); else download(p); });
+          return h("tr", {}, h("td", {}, h("input", { type: "checkbox", "aria-label": "Select " + i.name, onchange: e => { e.target.checked ? chosen.add(i.name) : chosen.delete(i.name); tools(); } })), h("td.n" + (i.dir ? ".d" : ""), { tabIndex: 0, title: i.dir ? "Open" : TEXT.test(i.name) ? "Edit" : "Download", onclick: go1, onkeydown: e => e.key === "Enter" && go1(e) }, ICON(i.dir), i.name), h("td.r.num.soft", { style: "white-space:nowrap" }, i.dir ? "" : size(i.size)), h("td.soft.num.hide", { style: "white-space:nowrap" }, when(i.time))); })))
+        : h("p.empty", {}, path === S.info.files ? "This is your own space on the laptop. Drop files here to keep them." : "This folder is empty."));
+  }
+  load(); return { done: load };
+}
+async function folder(at) {
+  let cur = at; const list = h("div.list", { style: "max-height:44vh;overflow:auto" }), t = h("b", { style: "word-break:break-all" });
+  const show = async p => { try { const d = await call("ls", { path: p }); cur = d.path; t.textContent = cur; list.replaceChildren(...[cur !== "/" && h("button.flat", { type: "button", style: "width:100%;justify-content:flex-start", onclick: () => show(cur.replace(/\/[^/]*$/, "") || "/") }, "Up one folder"), ...d.items.filter(i => i.dir && !i.name.startsWith(".")).sort((a, b) => a.name.localeCompare(b.name)).map(i => h("button.flat", { type: "button", style: "width:100%;justify-content:flex-start", onclick: () => show((cur === "/" ? "" : cur) + "/" + i.name) }, ICON(true), i.name))].filter(Boolean)); } catch (e) { oops(e); } };
+  await show(at); return await dialog("Move to", [t, list], { confirm: "Move here" }) ? cur : null;
+}
+function trash(box) {
+  const load = () => call("trash_list").then(l => box.replaceChildren(h("div.head", {}, h("h1", {}, "Trash"), h("a.btn", { href: "#/files" }, "Back to storage"), l.length > 0 && h("button.danger", { onclick: act(async () => { if (await sure("Empty the trash?", `${l.length} items (${size(l.reduce((a, i) => a + i.size, 0))}) are deleted permanently. This can't be undone.`, "Delete permanently")) { await call("trash_empty"); load(); refresh(); } }) }, "Empty trash")),
+    l.length ? h("div.list", {}, l.map(i => h("div.item", {}, h("div.grow", {}, h("b", {}, i.name), h("p.small.soft.cut", {}, `${size(i.size)}, deleted ${when(i.time)} from ${i.from.replace(/\/[^/]*$/, "")}`)), h("button", { onclick: act(async () => { await call("trash_restore", { id: i.id }); ok(i.name + " was restored"); load(); refresh(); }) }, "Restore")))) : h("p.empty", {}, "The trash is empty."))).catch(oops); load(); return {};
+}
+function clean(box) {
+  box.append(h("h1", {}, "Free up space"), h("p.empty", {}, "Looking through your server folders"));
+  const load = () => call("cleanup").then(l => {
+    const on = new Set(l.filter(i => i.safe).map(i => i.path)), b = h("button.go", { onclick: act(async () => { await call("trash", { paths: [...on] }); ok("Moved to trash. Empty the trash to get the space back"); load(); }) }), sum = () => { const n = l.filter(i => on.has(i.path)); b.disabled = !n.length; b.textContent = `Move ${n.length} to trash (${size(n.reduce((a, i) => a + i.size, 0))})`; };
+    box.replaceChildren(h("div.head", {}, h("h1", {}, "Free up space"), h("a.btn", { href: "#/files" }, "Back to storage")), ...(l.length ? [h("p.soft", { style: "margin-bottom:12px" }, "Leftovers in your server folders. The ticked ones are not needed. Check the others before you tick them."), h("div.list", {}, l.map(i => h("div.item", {}, h("label.c.grow", { style: "align-items:center" }, h("input", { type: "checkbox", checked: i.safe, style: "margin:0", onchange: e => { e.target.checked ? on.add(i.path) : on.delete(i.path); sum(); } }), h("span", {}, h("b", {}, i.path.replace(S.info.home + "/", "")), h("br"), h("span.small.soft", {}, i.why))), h("span.num.soft", {}, size(i.size))))), h("div", { style: "margin-top:18px" }, b)] : [h("p.empty", {}, "Nothing to clean up.")])); 
+    sum();
+  }).catch(oops); load(); return {};
+}
+
+// ---------------------------------------------------------------- terminal
+let T;
+function pageTerminal() {
+  const m = $("main"), box = h("div", { id: "term" });
+  const open = () => {
+    T?.ws.close(); T?.term.dispose();
+    const term = new Terminal({ fontFamily: 'Cascadia Mono, Consolas, "DejaVu Sans Mono", monospace', fontSize: 14, cursorBlink: true, scrollback: 8000, theme: { background: "#0e141a", foreground: "#d5dee6", cursor: "#7fb8d8", selectionBackground: "#3a5268" } }), fit = new FitAddon.FitAddon(), el = h("div", { style: "height:100%" });
+    term.loadAddon(fit); const w = new WebSocket(`ws://${location.host}/api/terminal`); w.binaryType = "arraybuffer"; T = { term, fit, ws: w, el, dead: false };
+    const me = T, enc = new TextEncoder(), sz = () => w.readyState === 1 && w.send(JSON.stringify({ cols: term.cols, rows: term.rows }));
+    w.onopen = sz; w.onmessage = e => term.write(new Uint8Array(e.data)); term.onResize(sz); term.onData(d => w.readyState === 1 && w.send(enc.encode(d)));
+    w.onclose = () => { if (me === T) { me.dead = true; term.write("\r\n\x1b[90mSession ended. Press New session.\x1b[0m\r\n"); } };
+    term.attachCustomKeyEventHandler(e => { if (e.type !== "keydown" || !e.ctrlKey || e.altKey) return true; const k = e.code;
+      if (k === "KeyC" && (e.shiftKey || term.hasSelection())) { navigator.clipboard.writeText(term.getSelection()); term.clearSelection(); e.preventDefault(); return false; }
+      if (k === "KeyV") return false; return true; });
+    box.replaceChildren(el); term.open(el); fit.fit(); term.focus();
+  };
+  m.append(h("div.page.full", {}, h("div.row", { style: "padding:10px 18px" }, h("h2.grow", {}, `Terminal on ${S.status?.system.host || S.host}`), h("span.small.soft", {}, "Select and press Ctrl+C to copy, Ctrl+V to paste"), h("button", { onclick: open }, "New session")), box));
+  if (T && !T.dead) { box.append(T.el); T.fit.fit(); T.term.focus(); } else open();
+  const ro = new ResizeObserver(() => T?.fit.fit()); ro.observe(box); return { leave: () => ro.disconnect() };
+}
+
+// ---------------------------------------------------------------- updates
+const U = { version: "", release: null, asked: "", progress: null };
+function versionLine() {
+  const v = $("#version"); if (!v || !U.version) return;
+  v.replaceChildren(h("span", {}, "Version " + U.version), U.release ? h("button.flat.small", { onclick: () => offerUpdate() }, "Update to " + U.release.version) : "");
+}
+async function checkUpdate() {
+  const r = await fetch("/api/update").then(x => x.json()).catch(() => null); if (!r) return;
+  U.version = r.version;
+  if (!r.error) U.release = r.release || null;
+  if (r.from && r.from !== r.version) ok(`Updated to version ${r.version}`);
+  versionLine(); askUpdate();
+}
+/** Show the pop-up once per version, but never on top of something the person is doing. */
+function askUpdate() {
+  if (!U.release || U.asked === U.release.version) return;
+  const a = document.activeElement, busy = $("dialog") || document.hidden || a?.closest("#term") || (/^(INPUT|TEXTAREA)$/.test(a?.tagName) && !a.closest(".gate"));
+  const typing = a?.closest(".gate") && $(".gate [name=password]")?.value;
+  if (busy || typing || $(".gate button.go:disabled")) return void setTimeout(askUpdate, 3000);
+  offerUpdate();
+}
+/** Release notes are plain "- " lines; everything else is shown as it is. */
+const notes = t => { const l = t.split("\n").map(x => x.trim()).filter(Boolean), li = l.filter(x => /^[-*] /.test(x)); return [l.filter(x => !/^[-*] /.test(x)).map(x => h("p", {}, x)), li.length > 0 && h("ul.notes", {}, li.map(x => h("li", {}, x.slice(2))))]; };
+function offerUpdate() {
+  const r = U.release; if (!r || $("dialog.update")) return; U.asked = r.version;
+  const bar = h("i", {}), note = h("div", { role: "status" }), later = h("button", { type: "button", onclick: () => d.close() }, "Later"), now = h("button.go", { type: "button" }, "Update now");
+  const d = h("dialog.update", {}, h("form", { method: "dialog" }, h("h2", {}, `Version ${r.version} is available`), h("div.what", {}, notes(r.notes)),
+    h("p.small.soft", {}, `You have ${U.version}. The app downloads ${size(r.size)} and reopens in this window.`), note, h("div.row", {}, later, now)));
+  let working = false;
+  now.onclick = async () => {
+    working = now.disabled = later.disabled = true;
+    const text = h("p", {}, "Downloading");
+    note.replaceChildren(text, h("span.bar", {}, bar)); bar.style.width = "0";
+    U.progress = p => { bar.style.width = Math.round(p * 100) + "%"; if (p >= 1) text.textContent = "Starting the new version"; };
+    try { const x = await post("/api/update"); text.textContent = "Opening the new version"; location.replace(x.url + location.hash); }
+    catch (e) {
+      note.replaceChildren(h("div.note.err", { role: "alert" }, h("p", {}, e.message), e.detail && h("details", {}, h("summary", {}, "Details"), h("code", {}, e.detail)),
+        h("p", {}, h("a", { href: r.page, target: "_blank", rel: "noreferrer" }, "Download it from GitHub instead"))));
+      working = now.disabled = later.disabled = false; now.textContent = "Try again";
+    } finally { U.progress = null; }
+  };
+  d.addEventListener("cancel", e => { if (working) e.preventDefault(); });
+  d.addEventListener("close", () => d.remove());
+  document.body.append(d); d.showModal(); now.focus();
+}
+setInterval(checkUpdate, 6 * 3600e3);
+
+// ---------------------------------------------------------------- go
+(async () => {
+  listen();
+  const st = await fetch("/api/state").then(r => r.json()).catch(() => ({}));
+  if (st.info) { S.info = st.info; S.host = st.host; frame(); route(); refresh(); } else await login();
+  checkUpdate();
+})();

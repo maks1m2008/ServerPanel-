@@ -1,0 +1,3 @@
+ServerPanel.exe
+*.exe
+__pycache__/

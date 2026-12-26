@@ -1,0 +1,11 @@
+Run ./build.sh on Debian or Ubuntu. It creates ServerPanel.exe in your home folder.
+main.go      local web interface, uploads, downloads, terminal
+session.go   SSH connection
+remote/      runs on the server (agent.py), plus bundled idle.py and start.sh
+web/         interface (no framework, ready to reuse on Android)
+seeds/       seed search: seeds.c and how web/seeds.wasm is built from it (cubiomes, MIT licence)
+update.go    finds a newer release on GitHub, downloads it, swaps the program file, starts it
+
+New version: change VERSION, add a section with "- " lines to CHANGELOG.md (the app shows them), push to main.
+GitHub (.github/workflows/release.yml) builds it, tries a real update on Windows and publishes ServerPanel.exe.
+A build made by hand with build.sh does not look for updates, unless UPDATE_REPO=owner/name is set.
