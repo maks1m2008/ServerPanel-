@@ -275,7 +275,7 @@ async function createServer() {
 }
 
 // ---------------------------------------------------------------- one server
-const TABS = { overview: ["Overview", tabOverview], console: ["Console", tabConsole], chat: ["Chat", tabChat], worlds: ["Worlds", tabWorlds], datapacks: ["Datapacks", tabDatapacks], plugins: ["Plugins", tabPlugins], history: ["History", tabHistory], settings: ["Settings", tabSettings] };
+const TABS = { overview: ["Overview", tabOverview], players: ["Players", tabPlayers], console: ["Console", tabConsole], chat: ["Chat", tabChat], worlds: ["Worlds", tabWorlds], datapacks: ["Datapacks", tabDatapacks], plugins: ["Plugins", tabPlugins], history: ["History", tabHistory], settings: ["Settings", tabSettings] };
 function pageServer(name, tab) {
   if (!TABS[tab]) tab = "overview";
   const m = $("main"), full = ["console", "chat"].includes(tab), band = h("div.sky.band", {}), body = h("div" + (full ? ".grow" : ".page"), full ? { style: "display:flex;flex-direction:column;min-height:0" } : {});
@@ -326,6 +326,96 @@ const WORD = { join: "joined", leave: "left", start: "Server started", stop: "Se
 function eventTable(ev) {
   return h("table", {}, h("tbody", {}, ev.map(([t, k, p, x]) => h("tr", {}, h("td.soft.num.small", { style: "width:120px;white-space:nowrap" }, when(t)),
     h("td", {}, k === "start" || k === "stop" ? h("span.soft", {}, WORD[k]) : [h("b", {}, p), " ", k === "chat" || k === "say" ? "said: " + x : k === "command" ? h("code", { style: "font-family:var(--mono);font-size:13px" }, x) : x || WORD[k]])))));
+}
+
+// ---------------------------------------------------------------- players and the map around them
+const nice = id => { const t = String(id).replace(/^minecraft:/, "").replace(/[_/]/g, " "); return t[0].toUpperCase() + t.slice(1); };
+const DIMS = { "minecraft:overworld": "Overworld", "minecraft:the_nether": "Nether", "minecraft:the_end": "The End" };
+const dimName = d => DIMS[d] || nice(d);
+const b64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+const ago = s => s < 50 ? "less than a minute ago" : s < 5400 ? `${Math.max(1, Math.round(s / 60))} min ago` : dur(s) + " ago";
+
+function tabPlayers(box, name) {
+  const cv = h("canvas", { "aria-label": "Map around the player" }), under = h("p.small.soft.num.under", {}), info = h("p.small.soft", {}), list = h("div", {}), blank = h("div.blank", {}), map = h("div.map", {}, cv, blank),
+    area = h("select", { "aria-label": "Map size", onchange: () => again() }, options([["64", "Close"], ["128", "Medium"], ["256", "Far"]], "128")),
+    view = h("select", { "aria-label": "View", onchange: () => again() }, options([["", "Automatic view"], ["sky", "From the sky"], ["level", "At the player's height"]])),
+    auto = h("input", { type: "checkbox", checked: true }), now = h("button", { onclick: act(() => load()) }, "Refresh"), save = h("button", { title: "Runs save-all, so the map shows the world as it is now", onclick: act(async () => { await call("world_save", { name, dir: me()?.dir }); await load(); }) }, "Save world and refresh");
+  const wrap = h("div.players", { hidden: true }, h("div", {}, map, under), h("div", {}, h("div.row.wrap", { style: "margin-bottom:12px" }, area, view), h("div.row.wrap", {}, now, save), h("label.c", { style: "margin:12px 0" }, auto, h("span", {}, "Refresh every minute")), list, info));
+  const none = h("p.empty", {}, "Loading"); box.append(none, wrap);
+  let who = "", people = [], pic = null, gone = false, busy = null, seen = null, turn = 0;
+  const me = () => people.find(p => p.name === who);
+  const at = p => p.pos.map(Math.floor);
+
+  function draw() {
+    if (!cv.clientWidth) return;
+    const k = devicePixelRatio || 1, W = cv.width = cv.height = Math.round(cv.clientWidth * k), g = cv.getContext("2d"); g.clearRect(0, 0, W, W);
+    if (!pic) return;
+    const f = W / pic.size; g.imageSmoothingEnabled = false; g.drawImage(pic.img, 0, 0, W, W);
+    g.font = `650 ${13 * k}px Onest, sans-serif`; g.textAlign = "center"; g.lineJoin = "round";
+    for (const p of [...people].sort((a, b) => (a.name === who) - (b.name === who))) {
+      if (p.dir !== pic.dir) continue;
+      const x = (p.pos[0] - pic.x0) * f, y = (p.pos[2] - pic.z0) * f, r = 6 * k; if (x < 0 || y < 0 || x > W || y > W) continue;
+      g.fillStyle = p.name === who ? "#ffd23f" : "#fff"; g.strokeStyle = "#10202e"; g.lineWidth = 2.5 * k; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); g.stroke();
+      const half = g.measureText(p.name).width / 2 + 4 * k, tx = Math.min(W - half, Math.max(half, x)), ty = y < 26 * k || p.name !== who && y < W - 26 * k ? y + 22 * k : y - 12 * k; // the chosen player's name above, others below
+      g.lineWidth = 4 * k; g.strokeText(p.name, tx, ty); g.fillStyle = "#fff"; g.fillText(p.name, tx, ty);
+    }
+  }
+  cv.onpointermove = e => {
+    if (!pic) return; const b = cv.getBoundingClientRect(), x = Math.floor((e.clientX - b.left) / b.width * pic.size), z = Math.floor((e.clientY - b.top) / b.height * pic.size), i = z * pic.size + x, y = pic.height[i];
+    if (!(x >= 0 && z >= 0 && x < pic.size && z < pic.size)) return;
+    under.textContent = `${y > -32768 ? nice(pic.names[pic.block[i]]) + ", " : "Not known, "}${x + pic.x0} / ${y > -32768 ? y : "?"} / ${z + pic.z0}`;
+  };
+  cv.onpointerleave = () => legend();
+  const legend = () => { const p = me(); under.textContent = p ? `${who}: ${at(p).join(" / ")}, ${dimName(p.dim)}. North is up. Point at the map to see blocks.` : ""; };
+
+  function rows() {
+    list.replaceChildren(h("div.list", {}, people.map(p => h("div.item" + (p.name === who ? ".on" : ""), {}, h("button.flat.grow.who", { "aria-pressed": String(p.name === who), onclick: () => { who = p.name; again(); } }, h("b", {}, p.name), h("span.small.soft.num", {}, `${at(p).join(" / ")}, ${dimName(p.dim)}`)),
+      h("button", { onclick: act(() => bag(p.name)) }, "Inventory")))));
+  }
+  async function picture(t) {
+    const p = me(); rows(); legend(); if (!p) return;
+    const say = (m, s) => { blank.replaceChildren(h("p", {}, m)); blank.hidden = false; info.textContent = s || ""; };
+    if (!p.dir) { pic = null; draw(); return say("The map files of this world were not found."); }
+    const [x, y, z] = at(p), roof = p.dim === "minecraft:the_nether", get = lvl => fetch("/api/map?" + new URLSearchParams({ dir: p.dir, x, z, r: area.value, ...(lvl && { y: y + 1 }) })).then(async r => { const d = await r.json(); if (!r.ok) throw new Fail(d.error); return d; });
+    let level = view.value === "level" || !view.value && roof, m = await get(level), read = m.read, ms = m.ms;
+    const mid = m.size * (m.size >> 1) + (m.size >> 1);
+    if (!view.value && !level && new Int16Array(b64(m.height).buffer)[mid] > y + 8) { level = true; m = await get(true); read += m.read; ms += m.ms; } // under the ground
+    if (gone || t !== turn) return;
+    const rgb = b64(m.rgb), n = m.size, img = h("canvas", { width: n, height: n }), g = img.getContext("2d"), d = g.createImageData(n, n);
+    const height = new Int16Array(b64(m.height).buffer);
+    for (let i = 0; i < n * n; i++) { d.data[4 * i] = rgb[3 * i]; d.data[4 * i + 1] = rgb[3 * i + 1]; d.data[4 * i + 2] = rgb[3 * i + 2]; d.data[4 * i + 3] = height[i] > -32768 ? 255 : 0; }
+    g.putImageData(d, 0, 0); pic = { ...m, dir: p.dir, img, height, block: new Uint16Array(b64(m.block).buffer) };
+    blank.hidden = true; draw();
+    const cost = `This refresh read ${size(read)} from the laptop in ${(ms / 1000).toFixed(1)} s.`;
+    if (!m.chunks) say("The game has not saved this area yet. Use Save world and refresh, or wait: it saves by itself every few minutes.", cost);
+    else info.textContent = `${m.saved ? `The game last saved this spot ${ago(Math.max(0, p.now - m.saved))}. ` : "The spot where the player stands is not saved yet. "}${level ? "Showing the player's height: dark areas are solid. " : ""}${cost}`;
+  }
+  // One refresh at a time: a slow connection must not pile them up.
+  const load = () => busy ||= (async () => {
+    const t = ++turn;
+    try {
+      const r = await call("positions", { name }); if (gone) return;
+      people = r.players.map(p => ({ ...p, now: r.now }));
+      if (!me()) who = people[0]?.name || "";
+      none.hidden = !!people.length; wrap.hidden = !people.length;
+      if (!people.length) { none.textContent = !isUp(server(name) || {}) ? "The server is not running." : r.online ? "The server did not answer in time. It may be busy; try again in a moment." : "Nobody is online. Players appear here with their position and a map."; if (r.online) none.append(" ", h("button", { onclick: act(load) }, "Try again")); return; }
+      await picture(t);
+    } finally { busy = null; }
+  })();
+  const again = () => { rows(); picture(++turn).catch(oops); };
+  const timer = setInterval(() => { if (auto.checked && !document.hidden && !S.lost && people.length) load().catch(() => { info.textContent = "The last refresh failed. The next one is in a minute."; }); }, 60000);
+  const size2 = new ResizeObserver(draw); size2.observe(map);
+
+  async function bag(p) {
+    const v = await call("inventory", { name, player: p }), chip = i => h("span.slot", {}, i.count > 1 && h("b", {}, i.count + " "), i.name ? [i.name, h("span.soft", {}, ` (${nice(i.id)})`)] : nice(i.id), Object.entries(i.ench).map(([k, l]) => h("small.soft", {}, `${nice(k)} ${l}`)));
+    const WORN = ["head", "chest", "legs", "feet", "offhand"], pick = f => v.items.filter(f).sort((a, b) => typeof a.slot === "number" ? a.slot - b.slot : WORN.indexOf(a.slot) - WORN.indexOf(b.slot));
+    const part = (t, l) => h("section", {}, h("h3", { style: "margin-bottom:8px" }, t), l.length ? h("div.quick", {}, l.map(chip)) : h("p.soft", {}, "Empty"));
+    await dialog(p, h("div", {}, h("p.num", { style: "margin-bottom:16px" }, `Health ${Math.ceil(v.health)} of 20, food ${v.food} of 20, level ${v.level}`),
+      part("Wearing and off hand", pick(i => typeof i.slot === "string")), part("Hotbar", pick(i => i.slot >= 0 && i.slot < 9)), part("Backpack", pick(i => i.slot >= 9))), { confirm: "Done", cancel: "", wide: true });
+  }
+  return { leave: () => { gone = true; clearInterval(timer); size2.disconnect(); }, update(s) {
+    const k = isUp(s) + s.players.join(); if (k === seen) return; seen = k; load().catch(e => { none.textContent = e.message; });
+  } };
 }
 
 function lineEl(l) {

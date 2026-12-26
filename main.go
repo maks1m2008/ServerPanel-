@@ -290,6 +290,7 @@ func (a *App) routes() http.Handler {
 	a.updateRoutes(mux)
 	mux.HandleFunc("POST /api/upload", a.upload)
 	mux.HandleFunc("GET /api/download", a.download)
+	mux.HandleFunc("GET /api/map", a.serveMap)
 	mux.HandleFunc("GET /api/events", a.eventsWS)
 	mux.HandleFunc("GET /api/terminal", a.terminal)
 	return a.guard(mux)

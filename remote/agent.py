@@ -459,12 +459,212 @@ def tail_loop(d, stop):
                     buf += f.read(262144)
                     pos = f.tell()
                 *lines, buf = buf.split(b"\n")
+                lines = [COLOR.sub("", x.decode("utf-8", "replace").rstrip()) for x in lines]
+                if time.time() < quiet.get(d, 0):        # answers to our own questions, not to the person's
+                    lines = [x for x in lines if not ANSWER.search(x)]
                 if lines:
-                    send({"event": "log", "server": d.name,
-                          "lines": [COLOR.sub("", x.decode("utf-8", "replace").rstrip()) for x in lines]})
+                    send({"event": "log", "server": d.name, "lines": lines})
         except OSError:
             pass
         stop.wait(0.4)
+
+
+# ---------------------------------------------------------------- players and where they are
+# Paper 26.3 puts "System chat: " before every answer
+ANSWER = re.compile(r"\]: (?:System chat: )?(?:(.*\S) has the following entity data: (.*)|Found no elements matching .*|No entity was found)$")
+quiet, ask_lock = {}, threading.Lock()
+
+
+def ask(d, commands, enough, wait=4):
+    """Type commands into the console and read what the log says next, until enough(lines) or the time is up."""
+    path, lines, buf = d / "logs/latest.log", [], b""
+    with ask_lock:
+        st = path.stat()
+        pos, ino = st.st_size, st.st_ino
+        quiet[d] = time.time() + wait + 2
+        try:
+            for c in commands:
+                console(d, c)
+            end = time.time() + wait
+            while time.time() < end and not enough(lines):
+                time.sleep(0.05)
+                st = path.stat()
+                if st.st_ino != ino:                     # midnight: the game began a new log
+                    pos, ino, buf = 0, st.st_ino, b""
+                with open(path, "rb") as f:
+                    f.seek(pos)
+                    buf += f.read()
+                    pos = f.tell()
+                *new, buf = buf.split(b"\n")
+                lines += [COLOR.sub("", x.decode("utf-8", "replace").rstrip()) for x in new]
+        finally:
+            quiet[d] = time.time() + 1.5                 # the live console looks at the log every 0.4 s
+    return lines
+
+
+SNBT = re.compile(r"""\s*(?:([{}\[\]:,;])|"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s{}\[\]:,;"']+))""")
+
+
+def snbt(text):
+    """Minecraft's text form of its data, as Python values."""
+    toks = []
+    for m in SNBT.finditer(text):
+        if m[1]:
+            toks.append((m[1], None))
+        else:
+            q = m[2] if m[2] is not None else m[3]
+            toks.append(("s", m[4]) if q is None else ("q", re.sub(r"\\(.)", r"\1", q)))
+    toks.append(("", None))
+    i = 0
+
+    def value():
+        nonlocal i
+        t, v = toks[i]
+        i += 1
+        if t == "{":
+            r = {}
+            while toks[i][0] in ("s", "q"):
+                k = toks[i][1]
+                i += 2
+                r[k] = value()
+                i += toks[i][0] == ","
+            i += 1
+            return r
+        if t == "[":
+            r = []
+            if toks[i][0] == "s" and toks[i + 1][0] == ";":
+                i += 2
+            while toks[i][0] not in ("]", ""):
+                r.append(value())
+                i += toks[i][0] == ","
+            i += 1
+            return r
+        if t == "s":
+            n = re.fullmatch(r"([-+]?[\d.]+(?:[eE][-+]?\d+)?)[bBsSlLfFdD]?", v)
+            try:
+                return v if not n else float(n[1]) if re.search(r"[.eE]", n[1]) else int(n[1])
+            except ValueError:
+                return v
+        return v if t == "q" else None
+    return value()
+
+
+def has_players(d):
+    """Names of the players online. Empty for a paused server, which must not be disturbed."""
+    pid = pid_of(d)
+    if not pid or is_frozen(pid):
+        return []
+    names, native, ready = log_state(d)
+    return names if ready and not native else []
+
+
+def region_dir(d, dim):
+    """The folder with the map files of a dimension such as minecraft:the_nether, or None."""
+    m = re.fullmatch(r"([a-z0-9_.-]+):([a-z0-9_./-]+)", str(dim))
+    if not m or ".." in dim:
+        return None
+    lvl = level_name(d)
+    w = d / lvl
+    c = [w / "dimensions" / m[1] / m[2]]                 # since 26.1
+    if dim == "minecraft:overworld":
+        c += [w]
+    elif dim == "minecraft:the_nether":
+        c += [d / (lvl + "_nether") / "DIM-1", w / "DIM-1"]
+    elif dim == "minecraft:the_end":
+        c += [d / (lvl + "_the_end") / "DIM1", w / "DIM1"]
+    else:                                                # a world made by a plugin
+        for p in d.iterdir():
+            if p.name.lower() == m[2] and p.is_dir():
+                c += [p, p / "DIM-1", p / "DIM1"]
+    return next((str(p / "region") for p in c if (p / "region").is_dir()), None)
+
+
+def whose(shown, names):
+    """The player in a name as the game shows it, which may have a team prefix or suffix."""
+    return next((n for n in sorted(names, key=len, reverse=True)
+                 if re.search(rf"(?<![A-Za-z0-9_.]){re.escape(n)}(?![A-Za-z0-9_])", shown)), None)
+
+
+def positions(name):
+    d = server_dir(name)
+    names = has_players(d)
+    res = {n: {"name": n} for n in names}
+    if names:
+        found = lambda ls: [m for m in map(ANSWER.search, ls) if m and m[1]]
+        for m in found(ask(d, ["execute as @a run data get entity @s Pos",
+                               "execute as @a run data get entity @s Dimension"],
+                           lambda ls: len(found(ls)) >= 2 * len(names))):
+            p, v = res.get(whose(m[1], names)), snbt(m[2])
+            if p is None:
+                continue
+            if isinstance(v, list) and len(v) == 3 and all(isinstance(x, (int, float)) for x in v):
+                p["pos"] = v
+            elif isinstance(v, str):
+                p["dim"], p["dir"] = v, region_dir(d, v)
+    return {"players": [p for p in res.values() if "pos" in p and "dim" in p], "online": len(names), "now": time.time()}
+
+
+def text_of(c):
+    """Plain text of a name given to an item, in any of the forms used since 1.16."""
+    if isinstance(c, str) and c[:1] in '{["':
+        try:
+            c = json.loads(c)
+        except ValueError:
+            pass
+    if isinstance(c, list):
+        return "".join(map(text_of, c))
+    if isinstance(c, dict):
+        return str(c.get("text", c.get("", c.get("translate", "")))) + text_of(c.get("extra", []))
+    return COLOR.sub("", str(c))
+
+
+def item(x, slot):
+    old, new = x.get("tag") or {}, x.get("components") or {}
+    short = lambda s: str(s).split(":")[-1]
+    ench = new.get("minecraft:enchantments", new.get("minecraft:stored_enchantments")) or {}
+    ench = {short(k): v for k, v in ench.get("levels", ench).items()}
+    for e in old.get("Enchantments") or old.get("StoredEnchantments") or []:
+        ench[short(e.get("id"))] = e.get("lvl")
+    called = new.get("minecraft:custom_name") or (old.get("display") or {}).get("Name")
+    return {"slot": slot, "id": short(x.get("id")), "count": x.get("count", x.get("Count", 1)),
+            "name": text_of(called) if called else "", "ench": ench}
+
+
+ARMOR = {100: "feet", 101: "legs", 102: "chest", 103: "head", -106: "offhand"}
+
+
+def inventory(name, player):
+    d = server_dir(name)
+    if player not in has_players(d):
+        raise Err(f"{player} is not online")
+    keys = ["Health", "foodLevel", "XpLevel", "Inventory", "equipment"]
+    found = lambda ls: [m for m in map(ANSWER.search, ls) if m]
+    got = found(ask(d, [f'data get entity @a[name="{player}",limit=1] {k}' for k in keys],
+                    lambda ls: len(found(ls)) >= len(keys)))
+    if len(got) < len(keys) or not got[3][1]:
+        raise Err("The server did not answer in time")
+    v = {k: snbt(m[2]) if m[1] else None for k, m in zip(keys, got)}
+    items = [item(x, ARMOR.get(x.get("Slot"), x.get("Slot"))) for x in v["Inventory"] if isinstance(x, dict)]
+    items += [item(x, k) for k, x in (v["equipment"] or {}).items() if x]         # since 1.21.5
+    return {"health": v["Health"], "food": v["foodLevel"], "level": v["XpLevel"], "items": items}
+
+
+def world_save(name, dir):
+    """Have the game write the world to disk, so the map shows it as it is now. dir: the player's map files."""
+    d, folder = server_dir(name), Path(dir).resolve()
+    if d not in folder.parents:
+        raise Err("That is not a folder of this server")
+    if not has_players(d):
+        raise Err("Nobody is online")
+    done = lambda ls: any(re.search(r"\]: (?:System chat: )?Saved the (?:game|world)", x) for x in ls)
+    if not done(ask(d, ["save-all"], done, 30)):
+        raise Err("The server did not finish saving in time")
+    before, still, end = None, 0, time.time() + 12       # the files are written after the message, a few at a time
+    while still < 4 and time.time() < end:
+        time.sleep(0.4)
+        state = [(p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in folder.glob("*.mca")]
+        still = still + 1 if state == before else 0
+        before = state
 
 
 # ---------------------------------------------------------------- jobs
@@ -2122,6 +2322,7 @@ METHODS = {
     "init": init, "status": status, "start": do_start, "stop": do_stop, "restart": do_restart, "sleep": do_sleep,
     "set_boot": set_boot, "command": lambda name, text: console(server_dir(name), text),
     "subscribe": subscribe, "history": history, "people": people,
+    "positions": positions, "inventory": inventory, "world_save": world_save,
     "settings": lambda name: props_read(server_dir(name)), "settings_set": settings_set, "set_jar": set_jar,
     "saved_commands": lambda: conf_get().get("commands", []),
     "saved_commands_set": lambda commands: conf_set(commands=commands),
