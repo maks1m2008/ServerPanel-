@@ -377,6 +377,7 @@ func (a *App) updateRoutes(mux *http.ServeMux) {
 		reply200(w, out)
 	})
 	mux.HandleFunc("POST /api/update", func(w http.ResponseWriter, r *http.Request) {
+		drain(r)
 		// Not tied to the request: a closed window must not stop the update halfway.
 		u, err := a.update(context.WithoutCancel(r.Context()))
 		if err != nil {

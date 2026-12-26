@@ -1,6 +1,6 @@
 package main
 // Simulated Paper server: same log format, ping answer, console and world files.
-import ("bufio";"compress/gzip";"encoding/json";"fmt";"io";"net";"os";"path/filepath";"strings";"sync";"time")
+import ("bufio";"compress/gzip";"encoding/json";"fmt";"io";"net";"os";"path/filepath";"sort";"strings";"sync";"time")
 var ( lg *os.File; mu sync.Mutex; players=map[string]bool{}; level="world"; port="25565" )
 func out(s string){ mu.Lock(); defer mu.Unlock(); l:=time.Now().Format("[15:04:05]")+" [Server thread/INFO]: "+s; fmt.Println(l); fmt.Fprintln(lg,l) }
 func save(){ os.WriteFile(level+"/level.dat",[]byte(fmt.Sprint("saved ",time.Now())),0644) }
@@ -25,6 +25,13 @@ func main(){
    case "fakejoin": mu.Lock(); players[a]=true; mu.Unlock(); out(a+"[/100.64.0.7:5123] logged in with entity id 12 at ([world]1.0, 64.0, 1.0)"); out(a+" joined the game")
    case "fakeleave": mu.Lock(); delete(players,a); mu.Unlock(); out(a+" lost connection: Disconnected"); out(a+" left the game")
    case "fakelog": out(a)
+   case "execute": // as @a run data get entity @s Pos|Dimension
+     mu.Lock(); var on []string; for p:=range players{on=append(on,p)}; mu.Unlock(); sort.Strings(on)
+     for i,p:=range on{ v:=fmt.Sprintf("[%d.5d, 64.0d, -20.25d]",10*i); if strings.HasSuffix(a,"Dimension"){v=`"minecraft:overworld"`}; out("[Red] "+p+" has the following entity data: "+v) }
+   case "data": // get entity @a[name="X",limit=1] Health
+     n:=strings.Split(a,`"`)[1]; k:=a[strings.LastIndex(a," ")+1:]
+     v:=map[string]string{"Health":"18.5f","foodLevel":"17","XpLevel":"3","Inventory":`[{Slot: 0b, id: "minecraft:iron_axe", Count: 1b, tag: {Enchantments: [{lvl: 4s, id: "minecraft:efficiency"}], display: {Name: '{"text":"Big \\"axe\\""}'}}}, {Slot: 103b, id: "minecraft:iron_helmet", Count: 1b}, {count: 64, Slot: 9b, id: "minecraft:oak_log"}]`}[k]
+     if v==""{out("Found no elements matching "+k)}else{out("[Red] "+n+" has the following entity data: "+v)}
    case "": default: out("ran: "+l) } }
   if sc.Err()==nil { select{} }
 }

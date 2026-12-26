@@ -67,6 +67,12 @@ section+section{margin-top:26px}section>h2,section>.row:first-child{margin-botto
 .quick{display:flex;flex-wrap:wrap;gap:8px}
 .empty{padding:22px 0;color:var(--soft)}
 .find{margin:0 0 22px}.find form{display:flex;gap:8px;max-width:560px}.find .list{margin-top:12px}
+/* players */
+.players:not([hidden]){display:grid;grid-template-columns:minmax(0,3fr) minmax(280px,2fr);gap:24px;align-items:start}.players select{width:auto;flex:1}
+.map{position:relative;aspect-ratio:1;max-height:72vh;margin:0 auto;background:var(--sel)}.map canvas{display:block;width:100%;height:100%;cursor:crosshair}.map .blank{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center;pointer-events:none}.map .blank[hidden]{display:none}.map .blank p{max-width:42ch;background:var(--panel);padding:10px 14px;border-radius:4px}
+.under{padding-top:8px;min-height:28px}.players .item.on{background:var(--sel)}.players .list{margin-bottom:12px}
+button.who{flex-direction:column;align-items:flex-start;gap:0;font-weight:400;text-align:left;white-space:normal}
+.slot{background:var(--raise);border:1px solid var(--line);border-radius:4px;padding:5px 10px}.slot small{display:block}
 /* console */
 .log{flex:1;min-height:0;overflow:auto;background:var(--con);color:var(--con-ink);font:13px/1.5 var(--mono);padding:12px 18px;white-space:pre-wrap;word-break:break-word;margin:0}
 .log .w{color:#f0c36a}.log .e{color:#ff9a8d}.log .t{color:#7d92a5}
@@ -99,6 +105,6 @@ dialog details>summary{cursor:pointer;font-weight:550}.seeds:not([hidden]){displ
 #term{flex:1;min-height:0;background:#0e141a;padding:10px 0 6px 12px}
 @media (max-width:760px){
 .frame{grid-template-columns:1fr;grid-template-rows:1fr auto}main{order:0}nav{order:1;flex-direction:row;border-right:0;border-top:1px solid var(--line);padding:6px;justify-content:space-around}nav a{padding:9px 10px;font-size:14px}.machine,.version{display:none}
-.page{padding:16px 14px 90px}.cols{grid-template-columns:1fr}.gate{grid-template-columns:1fr}.gate .sky{display:none}.gate form{padding:20px}
+.page{padding:16px 14px 90px}.cols,.players:not([hidden]){grid-template-columns:minmax(0,1fr)}.gate{grid-template-columns:1fr}.gate .sky{display:none}.gate form{padding:20px}
 .band{padding:14px}.tabs{padding:0 6px}.item{flex-wrap:wrap}.files .hide{display:none}#tray{bottom:70px}.entry{padding:8px}.log{padding:10px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}

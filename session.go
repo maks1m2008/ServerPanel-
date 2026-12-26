@@ -60,6 +60,7 @@ type Session struct {
 	events func(json.RawMessage)
 	Done   chan struct{}
 	once   sync.Once
+	maps   mapCache
 }
 
 type reply struct {
