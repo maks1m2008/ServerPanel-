@@ -198,7 +198,7 @@ async function login(msg) {
 // ---------------------------------------------------------------- frame and routes
 function frame() {
   $("#app").replaceChildren(h("div.frame", {},
-    h("nav", {}, ...[["servers", "Servers"], ["seeds", "Seeds"], ["files", "Storage"], ["terminal", "Terminal"]].map(([p, t]) => h("a", { href: "#/" + p, "data-p": p }, t)), h("div.machine", { id: "machine" }), h("div.version", { id: "version" })),
+    h("nav", {}, ...[["servers", "Servers"], ["files", "Storage"], ["terminal", "Terminal"]].map(([p, t]) => h("a", { href: "#/" + p, "data-p": p }, t)), h("div.machine", { id: "machine" }), h("div.version", { id: "version" })),
     h("main", {})));
   versionLine();
 }
@@ -215,7 +215,7 @@ function route() {
   S.page?.leave?.(); S.page = null;
   document.querySelectorAll("nav a").forEach(x => { const on = x.dataset.p === (p === "s" ? "servers" : p || "servers"); x.classList.toggle("on", on); on ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"); });
   const m = $("main"); m.replaceChildren(); m.scrollTop = 0;
-  const f = { files: pageFiles, seeds: pageSeeds, terminal: pageTerminal, s: () => pageServer(a, b || "overview") }[p] || pageServers;
+  const f = { files: pageFiles, terminal: pageTerminal, s: () => pageServer(a, b || "overview") }[p] || pageServers;
   S.page = f(a) || {}; S.page.update?.(); banner(); paint();
 }
 addEventListener("hashchange", route);
@@ -249,7 +249,7 @@ function controls(s) {
 // ---------------------------------------------------------------- servers
 function pageServers() {
   const box = h("div", {}), m = $("main"); let last = "";
-  m.append(h("div.page", {}, h("div.head", {}, h("h1", {}, "Servers"), h("button", { onclick: act(() => createServer()) }, "New server")), box));
+  m.append(h("div.page", {}, h("div.head", {}, h("h1", {}, "Servers"), h("button", { onclick: act(createServer) }, "New server")), box));
   return { update() {
     if (!S.status) { box.replaceChildren(h("p.empty", {}, "Loading your servers")); return; }
     const key = JSON.stringify(S.status.servers.map(s => ({ ...s, uptime: Math.floor((s.uptime || 0) / 60) }))); if (key === last) return; last = key;
@@ -262,13 +262,15 @@ function pageServers() {
     paint();
   } };
 }
-async function createServer({ seed: seed0, version } = {}) {
+async function createServer() {
   const vs = await call("versions"), name = h("input", { required: true, pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]{0,40}", placeholder: "bedwars", autofocus: true, title: "Letters, digits, dots, - and _" }),
-    ver = h("select", {}, options(vs, version)), mode = h("select", {}, options([["survival", "Survival"], ["creative", "Creative"], ["adventure", "Adventure"]])), diff = h("select", {}, options([["peaceful", "Peaceful"], ["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]], "easy")),
-    seed = h("input", { value: seed0 || "", placeholder: "Random" }), online = h("input", { type: "checkbox" }), eula = h("input", { type: "checkbox", required: true });
-  if (!await dialog("New server", [field("Name", name, "Also the folder name on the laptop"), field("Paper version", ver), h("div.grid2", { style: "grid-template-columns:1fr 1fr" }, field("Game mode", mode), field("Difficulty", diff)), field("World seed", seed),
+    ver = h("select", {}, options(vs)), mode = h("select", {}, options([["survival", "Survival"], ["creative", "Creative"], ["adventure", "Adventure"]])), diff = h("select", {}, options([["peaceful", "Peaceful"], ["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]], "easy")),
+    seed = h("input", { placeholder: "Random" }), online = h("input", { type: "checkbox" }), eula = h("input", { type: "checkbox", required: true }), seeds = seedFinder(seed, () => ver.value);
+  ver.addEventListener("change", seeds.reload);
+  const yes = await dialog("New server", [field("Name", name, "Also the folder name on the laptop"), field("Paper version", ver), h("div.grid2", { style: "grid-template-columns:1fr 1fr" }, field("Game mode", mode), field("Difficulty", diff)), field("World seed", seed), seeds.el,
     h("label.c", {}, online, h("span", {}, "Check Minecraft accounts", h("br"), h("span.soft.small", {}, "Off matches your other servers. Turn it on if everyone owns the game: then nobody can join under your name."))),
-    h("label.c", {}, eula, h("span", {}, "I accept the ", h("a", { href: "https://aka.ms/MinecraftEULA", target: "_blank", rel: "noreferrer" }, "Minecraft EULA")))], { confirm: "Create server" })) return;
+    h("label.c", {}, eula, h("span", {}, "I accept the ", h("a", { href: "https://aka.ms/MinecraftEULA", target: "_blank", rel: "noreferrer" }, "Minecraft EULA")))], { confirm: "Create server" });
+  seeds.close(); if (!yes) return;
   await call("create", { name: name.value, version: ver.value, gamemode: mode.value, difficulty: diff.value, seed: seed.value.trim(), online_mode: online.checked, eula: eula.checked });
 }
 
@@ -365,15 +367,16 @@ function tabChat(box, name) {
 
 const willStop = name => { const s = server(name); return isUp(s) ? ` The server stops for this and starts again${s.online ? `; ${s.players.join(", ") || "players"} will be disconnected` : ""}.` : ""; };
 async function resetWorld(name, seed0) {
-  const t = h("input", { required: true, pattern: name.replace(/[.*+?^${}()|[\]\\\-]/g, "\\$&"), autocomplete: "off", title: name }), k = h("input", { type: "checkbox", checked: true }), seed = h("input", { value: seed0, placeholder: "Random" });
-  if (!await dialog(`Reset the world of ${name}?`, [h("p", {}, `Builds, inventories, advancements and player statistics are deleted. A backup is made first.${willStop(name)}`), h("label.c", {}, k, h("span", {}, "Keep datapacks")), field("New seed", seed), field(`Type ${name} to confirm`, t)], { confirm: "Reset world", danger: true })) return;
+  const t = h("input", { required: true, pattern: name.replace(/[.*+?^${}()|[\]\\\-]/g, "\\$&"), autocomplete: "off", title: name }), k = h("input", { type: "checkbox", checked: true }), seed = h("input", { value: seed0, placeholder: "Random" }), seeds = seedFinder(seed, () => server(name)?.version);
+  const yes = await dialog(`Reset the world of ${name}?`, [h("p", {}, `Builds, inventories, advancements and player statistics are deleted. A backup is made first.${willStop(name)}`), h("label.c", {}, k, h("span", {}, "Keep datapacks")), field("New seed", seed), seeds.el, field(`Type ${name} to confirm`, t)], { confirm: "Reset world", danger: true });
+  seeds.close(); if (!yes) return;
   await call("world_reset", { name, keep_datapacks: k.checked, seed: seed.value.trim() });
 }
 function tabWorlds(box, name) {
   const load = () => call("worlds", { name }).then(draw).catch(oops);
   box.append(h("p.soft", {}, "Loading worlds")); load();
   function draw(d) {
-    box.replaceChildren(h("section", {}, h("div.row.wrap", {}, h("h2.grow", {}, "Worlds"), h("a.btn", { href: "#/seeds/" + encodeURIComponent(name) }, "Find a seed"), h("button", { onclick: act(addMap) }, "Add a map (.zip)")),
+    box.replaceChildren(h("section", {}, h("div.row.wrap", {}, h("h2.grow", {}, "Worlds"), h("button", { onclick: act(addMap) }, "Add a map (.zip)")),
       h("div.list", {}, d.worlds.map(w => h("div.item", {}, h("div.grow", {}, h("b", {}, w.name), " ", w.active && h("span.tag", {}, "In use"), h("p.small.soft", {}, w.modified ? `${size(w.size)}, saved ${when(w.modified)}` : "Created when the server starts")),
         w.modified && h("button", { onclick: act(() => call("world_backup", { name, world: w.name })) }, "Back up"),
         w.modified && h("button", { onclick: () => download(`${S.info.home}/${name}/${w.name}`) }, "Download"),
@@ -400,58 +403,62 @@ const SEED_VERSIONS = ["26.4", "26.3", "26.2", "26.1", "1.21.11", "1.21.9", "1.2
 const vnum = v => { const [a, b = 0, c = 0] = v.split(".").map(Number); return a * 1e6 + b * 1e3 + c; };
 /** The rules a version uses: the first known version that is the same or newer, within the same series. */
 function seedRules(v) {
-  if (!v || vnum(v) < vnum("1.13")) return null;
+  if (!/^[\d.]+$/.test(v || "") || vnum(v) < vnum("1.13")) return null;
   const series = x => x.split(".").slice(0, 2).join("."), same = SEED_VERSIONS.filter(x => series(x) === series(v)).reverse();
   return same.find(x => vnum(x) >= vnum(v)) || same.pop() || (vnum(v) > vnum(SEED_VERSIONS[0]) ? SEED_VERSIONS[0] : null);
 }
 const PLACES = { desert_pyramid: "Desert temple", jungle_pyramid: "Jungle temple", swamp_hut: "Witch hut", monument: "Ocean monument", mansion: "Woodland mansion", fortress: "Nether fortress", bastion_remnant: "Bastion", ruined_portal_nether: "Ruined portal (Nether)" };
 const NETHER = ["fortress", "bastion_remnant", "ruined_portal_nether", "nether_wastes", "soul_sand_valley", "crimson_forest", "warped_forest", "basalt_deltas"];
 const place = id => PLACES[id] || (id[0].toUpperCase() + id.slice(1)).replace(/_/g, " ");
-const Seeds = { target: "", want: [], found: [], tried: 0, time: 0 };
+const Seeds = { rules: "", want: [], found: [], tried: 0, time: 0 };   // kept, so a dialog closed by accident loses nothing
 
-function pageSeeds(name) {
-  const Z = Seeds, box = h("div", {}), m = $("main"); let workers = [], list = [], lister, t0 = 0, error = "";
-  const servers = (S.status?.servers || []).filter(s => seedRules(s.version));
-  if (name) Z.target = "s:" + name;
-  if (Z.target.startsWith("s:") ? !servers.some(s => "s:" + s.name === Z.target) : !Z.target) Z.target = servers[0] ? "s:" + servers[0].name : "v:" + SEED_VERSIONS[0];
-  const target = () => Z.target.startsWith("s:") ? server(Z.target.slice(2)) : null, version = () => target()?.version || Z.target.slice(2);
-  const sel = h("select", { onchange: e => { stop(); history.replaceState(null, "", "#/seeds"); Z.target = e.target.value; clear(); loadList(); } },
-    servers.length > 0 && h("optgroup", { label: "Your servers" }, options(servers.map(s => ["s:" + s.name, `${s.name} (${s.version})`]), Z.target)),
-    h("optgroup", { label: "A new server" }, options(SEED_VERSIONS.map(v => ["v:" + v, "Minecraft " + v]), Z.target)));
-  const names = h("datalist", { id: "places" }), input = h("input", { placeholder: "Village, cherry grove, bastion", autocomplete: "off" }); input.setAttribute("list", "places");
-  const chosen = h("div", {}), go = h("button.go", { onclick: () => workers.length ? stop() : search() }), state = h("p.small.soft", { role: "status" }), results = h("div", {}), note = h("p.small.soft", {});
-  m.append(h("div.page", {}, h("div.head", {}, h("h1", {}, "Find a seed")), box));
-  box.append(h("section", {}, field("World for", sel), h("form", { style: "margin:16px 0", onsubmit: e => { e.preventDefault(); add(); } }, h("div.row", { style: "align-items:flex-end" }, h("div.grow", {}, field("Structure or biome", input)), h("button", {}, "Add"))), names, chosen,
-    h("div.row.wrap", { style: "margin-top:16px" }, go, state)), h("section", {}, results), note);
+/** Folded search under a seed field in a dialog. version() is the Minecraft version of the world; "Use" fills the field. */
+function seedFinder(seed, version) {
+  const Z = Seeds; let workers = [], list = [], lister, t0 = 0, error = "", tick, early = false;
+  const names = h("datalist", { id: "places" }), input = h("input", { placeholder: "Village, cherry grove, bastion", autocomplete: "off", onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); add(); } } });
+  input.setAttribute("list", "places"); input.setAttribute("form", "");      // not part of the dialog's own form
+  const chosen = h("div", {}), go = h("button", { type: "button", onclick: () => workers.length ? stop() : search() }), state = h("p.small.soft.grow", { role: "status" }), results = h("div", {}), note = h("p.small.soft", {}),
+    body = h("div.seeds", {}, h("div.row", { style: "align-items:flex-end" }, h("div.grow", {}, field("Structure or biome", input)), h("button", { type: "button", onclick: () => add() }, "Add")), names, chosen, h("div.row", {}, go, state), results, note),
+    no = h("p.small.soft", { hidden: true }, "The search works for Minecraft 1.13 and newer."),
+    el = h("details", { ontoggle: () => { if (el.open && !list.length) reload(); } }, h("summary", {}, "Find a seed by structures and biomes"), no, body);
   input.addEventListener("input", e => { if (e.inputType === "insertReplacementText" || !e.inputType) { if (list.some(p => p.label === input.value)) add(); } });
+  seed.addEventListener("input", () => drawFound());
+  const say = t => { error = t; status(); };
 
   const clear = () => { Z.found = []; Z.tried = Z.time = 0; error = ""; };
-  function loadList() {
-    lister?.terminate(); lister = new Worker("/seeds.js"); list = [];
+  function reload() {
+    stop(); lister?.terminate(); list = []; early = false; names.replaceChildren();
+    const rules = seedRules(version()); no.hidden = !!rules; body.hidden = !rules;
+    if (!rules || !el.open) return;
+    if (Z.rules !== rules) { clear(); Z.rules = rules; }
+    tick ||= setInterval(() => { if (workers.length) status(); }, 500);
+    lister = new Worker("/seeds.js");
     lister.onmessage = ({ data }) => {
-      lister.terminate(); if (data.error) return oops(new Fail(data.error));
+      lister.terminate(); if (data.error) return say(data.error);
       list = data.list.filter(p => !/^end_|^nether_fossil$/.test(p[2])).map(([kind, id, key]) => ({ kind, id, key, label: place(key) }));
       for (const p of list) if (p.kind && list.some(q => !q.kind && q.label === p.label)) p.label += " (biome)";
       list.sort((a, b) => a.label.localeCompare(b.label));
       names.replaceChildren(...list.map(p => h("option", { value: p.label }, p.kind ? "Biome" : "Structure")));
       const lost = Z.want.filter(w => !list.some(p => p.key === w.key && p.kind === w.kind));
-      if (lost.length) { ok(`Not in Minecraft ${version()}: ${lost.map(w => w.label).join(", ")}`); Z.want = Z.want.filter(w => !lost.includes(w)); }
+      if (lost.length) { error = `Not in Minecraft ${version()}, so removed: ${lost.map(w => w.label).join(", ")}.`; Z.want = Z.want.filter(w => !lost.includes(w)); }
       for (const w of Z.want) w.id = list.find(p => p.key === w.key && p.kind === w.kind).id;
-      draw();
+      draw(); if (early) { early = false; add(); }
     };
-    lister.postMessage({ job: "list", version: seedRules(version()) }); draw();
+    lister.postMessage({ job: "list", version: rules }); draw();
   }
   function add() {
-    const q = input.value.trim().toLowerCase(); if (!q || !list.length) return;
+    const q = input.value.trim().toLowerCase(); if (!q) return;
+    if (!list.length) { early = true; return; }          // the names are still loading
     const norm = s => s.toLowerCase(), hits = list.filter(p => norm(p.label).includes(q) || p.key.replace(/_/g, " ").includes(q)), exact = hits.find(p => norm(p.label) === q || p.key.replace(/_/g, " ") === q);
     const p = exact || (hits.length === 1 && hits[0]);
-    if (!p) return oops(new Fail(hits.length ? `Which one: ${hits.slice(0, 8).map(x => x.label).join(", ")}?` : `Minecraft ${version()} has no structure or biome called "${input.value.trim()}"`));
-    input.value = ""; input.focus();
+    if (!p) return say(hits.length ? `Which one: ${hits.slice(0, 8).map(x => x.label).join(", ")}?` : `Minecraft ${version()} has no structure or biome called "${input.value.trim()}".`);
+    input.value = ""; input.focus(); error = "";
     if (Z.want.some(w => w.key === p.key && w.kind === p.kind)) return;
-    if (Z.want.length === 10) return oops(new Fail("Ten places at once is the limit"));
+    if (Z.want.length === 10) return say("Ten places at once is the limit.");
     stop(); clear(); Z.want.push({ ...p, radius: p.key === "stronghold" ? 2000 : Z.want.at(-1)?.key !== "stronghold" && Z.want.at(-1)?.radius || 500 }); draw();
   }
   function search() {
+    if (input.value.trim()) { add(); if (input.value.trim()) return; }      // typed, but not added yet
     if (!Z.want.length) return input.focus();
     const bad = chosen.querySelector("input:invalid"); if (bad) return bad.reportValidity();
     if (Z.found.length % 5 === 0) Z.goal = Z.found.length + 5;
@@ -466,7 +473,7 @@ function pageSeeds(name) {
         Z.tried += data.tried;
         if (data.found && !Z.found.some(f => f.seed === data.found.seed)) { Z.found.push(data.found); if (Z.found.length >= Z.goal) return stop(); draw(); }
       };
-      w.postMessage({ job: "search", version: seedRules(version()), conds: Z.want.map(({ kind, id, radius }) => ({ kind, id, radius })) });
+      w.postMessage({ job: "search", version: Z.rules, conds: Z.want.map(({ kind, id, radius }) => ({ kind, id, radius })) });
       return w;
     });
     draw();
@@ -474,14 +481,15 @@ function pageSeeds(name) {
   function stop() { if (workers.length) { workers.forEach(w => w.terminate()); workers = []; Z.time += performance.now() - t0; } draw(); }
   function status() {
     const on = workers.length > 0, sec = (Z.time + (on ? performance.now() - t0 : 0)) / 1000;
-    go.textContent = on ? "Stop" : Z.found.length ? "Find more" : "Search"; go.disabled = !Z.want.length;
+    go.textContent = on ? "Stop" : Z.found.length ? "Find more" : "Search";
     state.textContent = error || (!Z.want.length ? "Add at least one structure or biome." : on ? `Searching, ${Z.tried.toLocaleString("en-GB")} seeds checked in ${Math.round(sec)} s.${!Z.found.length && sec > 60 ? " This combination is rare. A larger distance helps most." : ""}`
       : Z.tried ? `${Z.tried.toLocaleString("en-GB")} seeds checked.` : "");
   }
+  const distance = p => { const i = h("input.num", p); i.setAttribute("form", ""); return i; };
   function draw() {
-    chosen.replaceChildren(Z.want.length ? h("div.list", {}, Z.want.map(w => h("div.item", {}, h("div.grow", {}, h("b", {}, w.label), h("p.small.soft", {}, NETHER.includes(w.key) ? "Counted in the Nether, from where a portal at spawn leads" : w.key === "stronghold" ? "Never closer than about 1,200 blocks" : w.kind ? "Biome" : "Structure")),
-      h("label.row.small", {}, "within ", h("input.num", { type: "number", min: w.key === "stronghold" ? 1200 : 16, max: w.key === "stronghold" ? 3000 : 2000, required: true, value: w.radius, style: "width:92px", "aria-label": `Distance to ${w.label} in blocks`, oninput: e => { if (e.target.validity.valid) { const v = Math.round(+e.target.value); if (workers.length) { workers.forEach(x => x.terminate()); workers = []; } w.radius = v; clear(); drawFound(); } } }), " blocks"),
-      h("button", { "aria-label": `Remove ${w.label}`, onclick: () => { stop(); clear(); Z.want = Z.want.filter(x => x !== w); draw(); } }, "Remove")))) : "");
+    chosen.replaceChildren(Z.want.length ? h("div.list", {}, Z.want.map(w => h("div.item", {}, h("div.grow", {}, h("b", {}, w.label), h("p.small.soft", {}, NETHER.includes(w.key) ? "In the Nether, from a portal at spawn" : w.key === "stronghold" ? "Never closer than about 1,200 blocks" : w.kind ? "Biome" : "Structure")),
+      h("label.row.small", {}, "within ", distance({ type: "number", min: w.key === "stronghold" ? 1200 : 16, max: w.key === "stronghold" ? 3000 : 2000, required: true, value: w.radius, style: "width:92px", "aria-label": `Distance to ${w.label} in blocks`, oninput: e => { if (e.target.validity.valid) { const v = Math.round(+e.target.value); if (workers.length) { workers.forEach(x => x.terminate()); workers = []; } w.radius = v; clear(); drawFound(); } } }), " blocks"),
+      h("button", { type: "button", "aria-label": `Remove ${w.label}`, onclick: () => { stop(); clear(); Z.want = Z.want.filter(x => x !== w); draw(); } }, "Remove")))) : "");
     drawFound();
   }
   function drawFound() {
@@ -489,16 +497,12 @@ function pageSeeds(name) {
     results.replaceChildren(...Z.found.map(f => h("div.item", {}, h("div.grow", {}, h("b.num", {}, f.seed), h("p.small.soft", {}, `Spawn is near X ${f.spawn[0]}, Z ${f.spawn[1]}`), Z.want.map((w, i) => {
       const [x, y, z] = f.at[i], k = NETHER.includes(w.key) ? 8 : 1;
       return h("p.small", {}, `${w.label}: X ${x}, ${y ? `Y ${y}, ` : ""}Z ${z}${k > 1 ? " in the Nether" : ""}, ${Math.round(Math.hypot(x - f.spawn[0] / k, z - f.spawn[1] / k))} blocks away`);
-    })), h("button", { onclick: act(async () => { await navigator.clipboard.writeText(f.seed); ok("Seed copied"); }) }, "Copy"),
-      target() ? h("button", { onclick: act(() => resetWorld(target().name, f.seed)) }, "Reset world with it") : h("button", { onclick: act(() => createServer({ seed: f.seed, version: version() })) }, "New server"))));
+    })), h("button", { type: "button", disabled: seed.value.trim() === f.seed, "aria-label": `Use seed ${f.seed}`, onclick: () => { stop(); seed.value = f.seed; drawFound(); } }, seed.value.trim() === f.seed ? "In use" : "Use"))));
     results.className = Z.found.length ? "list" : "";
-    const v = version(), rules = seedRules(v);
+    const v = version() || "", rules = Z.rules;
     note.textContent = `Distances are measured from the spawn point. The search runs on this computer, not on the laptop.${vnum(v) > vnum(SEED_VERSIONS[0]) ? ` Minecraft ${v} is newer than this search knows, so it uses the rules of ${rules}: check a seed before you rely on it.` : ""} Datapacks that change world generation make the results wrong.`;
   }
-  loadList();
-  const tick = setInterval(() => { if (workers.length) status(); }, 500);
-  const early = !S.status;                         // opened before the server list arrived
-  return { update: () => { if (early && S.status) route(); }, leave: () => { stop(); lister?.terminate(); clearInterval(tick); } };
+  return { el, reload, close: () => { stop(); lister?.terminate(); clearInterval(tick); } };
 }
 
 const toggle = (on, label, fn) => h("label.c", { style: "align-items:center" }, h("input", { type: "checkbox", checked: on, "aria-label": label, style: "margin:0", onchange: async e => { e.target.disabled = true; try { await fn(e.target.checked); } catch (x) { e.target.checked = !e.target.checked; oops(x); } e.target.disabled = false; } }));
