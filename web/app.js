@@ -154,6 +154,7 @@ function listen() {
     if (e.event === "job") onJob(e);
     else if (e.event === "log") S.page?.log?.(e);
     else if (e.event === "update") U.progress?.(e.progress);
+    else if (e.event === "icons") Icons.progress?.(e.progress);
     else if (e.event === "connection") {
       if (e.state === "ready") { S.lost = false; route(); refresh(); ok("Connected again"); }
       else if (e.state === "closed") { S.info = null; S.lost = false; login(e.error); }
@@ -329,7 +330,7 @@ function eventTable(ev) {
 }
 
 // ---------------------------------------------------------------- players and the map around them
-const nice = id => { const t = String(id).replace(/^minecraft:/, "").replace(/[_/]/g, " "); return t[0].toUpperCase() + t.slice(1); };
+const nice = id => { const t = String(id).replace(/^minecraft:/, "").replace(/[_/]/g, " "); return t === "tnt" ? "TNT" : t[0].toUpperCase() + t.slice(1); };
 const DIMS = { "minecraft:overworld": "Overworld", "minecraft:the_nether": "Nether", "minecraft:the_end": "The End" };
 const dimName = d => DIMS[d] || nice(d);
 const b64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
@@ -406,16 +407,65 @@ function tabPlayers(box, name) {
   const timer = setInterval(() => { if (auto.checked && !document.hidden && !S.lost && people.length) load().catch(() => { info.textContent = "The last refresh failed. The next one is in a minute."; }); }, 60000);
   const size2 = new ResizeObserver(draw); size2.observe(map);
 
-  async function bag(p) {
-    const v = await call("inventory", { name, player: p }), chip = i => h("span.slot", {}, i.count > 1 && h("b", {}, i.count + " "), i.name ? [i.name, h("span.soft", {}, ` (${nice(i.id)})`)] : nice(i.id), Object.entries(i.ench).map(([k, l]) => h("small.soft", {}, `${nice(k)} ${l}`)));
-    const WORN = ["head", "chest", "legs", "feet", "offhand"], pick = f => v.items.filter(f).sort((a, b) => typeof a.slot === "number" ? a.slot - b.slot : WORN.indexOf(a.slot) - WORN.indexOf(b.slot));
-    const part = (t, l) => h("section", {}, h("h3", { style: "margin-bottom:8px" }, t), l.length ? h("div.quick", {}, l.map(chip)) : h("p.soft", {}, "Empty"));
-    await dialog(p, h("div", {}, h("p.num", { style: "margin-bottom:16px" }, `Health ${Math.ceil(v.health)} of 20, food ${v.food} of 20, level ${v.level}`),
-      part("Wearing and off hand", pick(i => typeof i.slot === "string")), part("Hotbar", pick(i => i.slot >= 0 && i.slot < 9)), part("Backpack", pick(i => i.slot >= 9))), { confirm: "Done", cancel: "", wide: true });
-  }
+  const bag = p => showInventory(name, p);
   return { leave: () => { gone = true; clearInterval(timer); size2.disconnect(); }, update(s) {
     const k = isUp(s) + s.players.join(); if (k === seen) return; seen = k; load().catch(e => { none.textContent = e.message; });
   } };
+}
+
+// ---------------------------------------------------------------- inventory
+// The pictures come from the game itself (itemicons.go). Without them the slots show names.
+const Icons = { ready: false, wear: {} };
+const icon = q => "/api/icon?" + new URLSearchParams(q);
+const ROMAN = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
+const WORN = { head: "helmet", chest: "chestplate", legs: "leggings", feet: "boots", offhand: "shield" };
+const itemName = i => { const p = i.potion && i.potion !== "water" ? " of " + nice(i.potion.replace(/^(long|strong)_/, "")).toLowerCase() : i.potion ? " of water" : "";
+  return i.id === "potion" && i.potion === "water" ? "Water bottle" : nice(i.id) + p; };
+
+async function showInventory(name, player) {
+  const load = () => call("inventory", { name, player }), box = h("div.inv", {}), tip = h("div.tip", { role: "tooltip", hidden: true }), note = h("p.small.soft", {}), bar = h("i", {}), loading = h("div", { hidden: true }, h("p.small", {}, "Getting the item pictures from Mojang. This happens once, about 41 MB."), h("span.bar", { style: "margin-top:6px" }, bar));
+  let [v, st] = await Promise.all([load(), fetch("/api/icons").then(r => r.json())]); Object.assign(Icons, st);
+
+  const digits = n => Icons.ready ? h("span.digits", { "aria-hidden": "true" }, [...String(n)].map(c => h("i", { style: `--c:${c}` }))) : h("b.digits", {}, n);
+  function hint(i, el) {
+    const more = i.inside.length - 5, wear = i.wear || Icons.wear[i.id];
+    tip.replaceChildren(h("p" + (Object.keys(i.ench).length ? ".magic" : ""), {}, i.name ? h("em", {}, i.name) : itemName(i)), ...[i.name && h("p.dim", {}, itemName(i)), Object.entries(i.ench).map(([k, l]) => h("p.dim", {}, `${nice(k)}${l === 1 && /^(mending|silk_touch|infinity|flame|channeling|multishot|aqua_affinity|binding_curse|vanishing_curse)$/.test(k) ? "" : " " + (ROMAN[l] || l)}`)),
+      i.potion.startsWith("long_") && h("p.dim", {}, "Lasts longer"), i.potion.startsWith("strong_") && h("p.dim", {}, "Level II"), i.inside.slice(0, 5).map(x => h("p", {}, `${x.name || itemName(x)} x${x.count}`)), more > 0 && h("p", {}, h("em", {}, `and ${more} more...`)), wear && i.damage > 0 && h("p", {}, `Durability: ${wear - i.damage} / ${wear}`)].flat().filter(Boolean));
+    tip.hidden = false;
+    const a = el.getBoundingClientRect(), t = tip.getBoundingClientRect(), wide = a.right + 6 + t.width > innerWidth - 4;
+    tip.style.left = Math.max(4, wide ? innerWidth - t.width - 4 : a.right + 6) + "px"; tip.style.top = Math.max(4, Math.min(innerHeight - t.height - 4, wide ? a.top - t.height - 6 : a.top - 6)) + "px";
+  }
+  function slot(i, empty) {
+    if (!i) return h("span.cell" + (empty && Icons.ready ? ".hint" : ""), empty && Icons.ready ? { style: `--p:url("${icon({ sprite: "container/slot/" + empty })}")` } : {});
+    const q = { id: i.id, ...(i.potion && { potion: i.potion }), ...(i.color != null && { color: i.color }) }, wear = i.wear || Icons.wear[i.id], left = wear ? 1 - i.damage / wear : 1, words = () => h("span.words", {}, i.name || itemName(i));
+    const shiny = Object.keys(i.ench).length > 0 || i.id === "enchanted_golden_apple" || i.id === "nether_star" || i.id === "experience_bottle" || i.id === "enchanted_book";
+    const el = h("button.cell", { type: "button", "aria-label": `${i.count > 1 ? i.count + " " : ""}${i.name || itemName(i)}${Object.entries(i.ench).map(([k, l]) => `, ${nice(k)} ${l}`).join("")}`, onpointerenter: () => hint(i, el), onfocus: () => hint(i, el), onclick: () => hint(i, el), onpointerleave: () => { tip.hidden = true; }, onblur: () => { tip.hidden = true; } });
+    if (Icons.ready) {
+      const src = icon(q), img = h("img", { alt: "", src, draggable: false, onload: () => img.classList.toggle("flat", img.naturalWidth < 64), onerror: () => { img.replaceWith(words()); el.querySelector(".glint")?.remove(); } });
+      el.append(img); if (shiny) el.append(h("span.glint", { style: `--p:url("${src}")` }));
+    } else el.append(words());
+    if (i.damage > 0 && left < 1) el.append(h("span.wear", {}, h("i", { style: `width:${Math.max(0, Math.round(left * 13)) / 13 * 100}%;background:hsl(${Math.max(0, left) * 120} 100% 50%)` })));
+    if (i.count > 1) el.append(digits(i.count));
+    return el;
+  }
+  // ten hearts or drumsticks for a value of up to 20
+  const row = (n, kind) => { const full = { heart: ["hud/heart/container", "hud/heart/full", "hud/heart/half"], food: ["hud/food_empty", "hud/food_full", "hud/food_half"] }[kind], pic = s => `url("${icon({ sprite: s })}")`;
+    return h("span.stat", { role: "img", "aria-label": `${kind === "heart" ? "Health" : "Food"} ${n} of 20` }, [...Array(10).keys()].map(i => h("i", { style: `background-image:${n > 2 * i + 1 ? pic(full[1]) + "," : n > 2 * i ? pic(full[2]) + "," : ""}${pic(full[0])}` }))); };
+  function draw() {
+    const at = k => v.items.find(i => i.slot === k), life = Math.ceil(v.health), worn = k => at(k) || {};
+    const fig = { figure: 1 }; for (const k of ["head", "chest", "legs", "feet"]) { fig[k] = worn(k).id || ""; if (worn(k).color != null) fig[k + "c"] = worn(k).color; }
+    box.replaceChildren(h("div.top", {}, h("div.worn", {}, ["head", "chest", "legs", "feet"].map(k => slot(at(k), WORN[k]))),
+      h("div.figure", {}, Icons.ready && h("img", { alt: "", src: icon(fig) })), h("div.off", {}, slot(at("offhand"), "shield")),
+      h("div.stats", {}, Icons.ready ? [row(life, "heart"), row(v.food, "food")] : [h("span", {}, `Health ${life} of 20`), h("span", {}, `Food ${v.food} of 20`)], h("span.lvl", {}, `Level ${v.level}`))),
+      h("div.cells", {}, [...Array(27).keys()].map(i => slot(at(i + 9)))), h("div.cells", {}, [...Array(9).keys()].map(i => slot(at(i)))));
+  }
+  draw();
+  const again = h("button", { type: "button", onclick: act(async () => { v = await load(); tip.hidden = true; draw(); }) }, "Refresh");
+  if (!Icons.ready) {
+    loading.hidden = false; Icons.progress = p => { bar.style.width = Math.round(p * 100) + "%"; };
+    post("/api/icons").then(() => { Icons.ready = true; draw(); }).catch(e => { note.textContent = e.message + " Open the inventory again to retry."; }).finally(() => { loading.hidden = true; Icons.progress = null; });
+  }
+  await dialog(player, h("div.invbox", {}, box, loading, note, h("div", {}, again), tip), { confirm: "Done", cancel: "" });
 }
 
 function lineEl(l) {

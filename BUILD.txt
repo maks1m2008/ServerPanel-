@@ -6,6 +6,8 @@ web/         interface (no framework, ready to reuse on Android)
 seeds/       seed search: seeds.c and how web/seeds.wasm is built from it (cubiomes, MIT licence)
 worldmap.go  the map on the Players page: reads chunks from the world files over SFTP and draws them on the PC
 mapcolors/   block colours for the map, and how colors.txt is made from Mojang's server file
+itemicons.go the inventory's pictures: downloads the game from Mojang on the PC, keeps its pictures there and draws items from them. None are in this repository or the .exe
+itemdata/    how much wear items take and potion colours, and how items.txt is made
 update.go    finds a newer release on GitHub, downloads it, swaps the program file, starts it
 
 New version: change VERSION, add a section with "- " lines to CHANGELOG.md (the app shows them), push to main.

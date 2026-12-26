@@ -2,6 +2,12 @@
 
 The top section is shown in the app when it offers an update.
 
+## 1.3.0
+
+- A player's inventory now looks like the game's: slots with the real item pictures, counts and wear, the hotbar, armor and off hand, and the player wearing the armor
+- Point at an item to see its enchantments, durability and what is inside a shulker box or bundle
+- The pictures come from Mojang. The first time you open an inventory, the app downloads about 41 MB and keeps 3 MB on your PC
+
 ## 1.2.0
 
 - New Players tab on every server: where each player is, with a map of the world around them. It refreshes every minute or when you choose Refresh

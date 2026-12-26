@@ -1,4 +1,4 @@
-exec(open('/home/claude/app/t_api.py').read())
+import os; os.environ['XDG_CACHE_HOME']='/tmp/nocache'; exec(open('/home/claude/app/t_api.py').read())
 L={"host":"127.0.0.1","port":2222,"user":"player","password":"testpass"}; N='survival16.1'
 try:
     op.open(url); fp=req('/api/connect',L)['ERR']['detail']; ok('info' in req('/api/connect',{**L,'trust':fp}),'connected')
@@ -10,7 +10,8 @@ try:
     ok(p['Fr1']['pos']==[0.5,64.0,-20.25] and p['Fr10']['pos'][0]==10.5,'positions, name inside a team prefix',r)
     ok(p['Fr1']['dim']=='minecraft:overworld' and p['Fr1']['dir']==U+N+'/world/region','map folder',r)
     v=call('inventory',name=N,player='Fr1'); ok(v['health']==18.5 and v['food']==17 and v['level']==3,'health, food, level',v)
-    i={x['slot']:x for x in v['items']}; ok(i[0]['name']=='Big "axe"' and i[0]['ench']=={'efficiency':4} and i['head']['id']=='iron_helmet' and i[9]['count']==64,'items',v)
+    i={x['slot']:x for x in v['items']}; ok(i[0]['name']=='Big "axe"' and i[0]['ench']=={'efficiency':4} and i['head']['id']=='iron_helmet' and i[9]['count']==64 and i[0]['damage']==40 and i[0]['inside']==[] and [(x['id'],x['count']) for x in i[10]['inside']]==[('diamond',9)],'items',v)
+    r=req('/api/icons'); ok(r['ready'] is False and r['wear']['iron_axe']==250,'no pictures yet, wear known',r)
     ok('not online' in str(call('inventory',name=N,player='Fr9')),'player who is not online')
     ok(call('world_save',name=N,dir=p['Fr1']['dir']) is None,'save'); ok('ERR' in call('world_save',name=N,dir='/etc'),'save, wrong folder')
     from urllib.parse import quote as Q
