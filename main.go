@@ -175,6 +175,10 @@ func reply200(w http.ResponseWriter, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
+// drain reads a request body nobody needs. On Windows, answering a client that closes the connection
+// afterwards can otherwise reset it, and the answer is lost.
+func drain(r *http.Request) { io.Copy(io.Discard, io.LimitReader(r.Body, 1<<16)) }
+
 func (a *App) guard(next http.Handler) http.Handler {
 	ok := func(t string) bool { return subtle.ConstantTimeCompare([]byte(t), []byte(a.token)) == 1 }
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -260,6 +264,7 @@ func (a *App) routes() http.Handler {
 	})
 
 	mux.HandleFunc("POST /api/disconnect", func(w http.ResponseWriter, r *http.Request) {
+		drain(r)
 		a.disconnect()
 		reply200(w, true)
 	})

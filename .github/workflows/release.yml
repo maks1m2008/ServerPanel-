@@ -29,7 +29,6 @@ jobs:
         run: |
           VERSION=1.0.0 OUT="$PWD/out/old.exe" bash build.sh
           VERSION=1.1.0 OUT="$PWD/out/new.exe" bash build.sh
-      - run: GO111MODULE=off GOOS=windows CGO_ENABLED=0 go build -o out/diag.exe ./tests/diag
       - name: Go tests
         run: |
           mkdir -p /tmp/w/src && ln -s "$PWD" /tmp/w/src/mcpanel && cd /tmp/w/src/mcpanel
@@ -48,7 +47,6 @@ jobs:
         with:
           name: builds
           path: out
-      - run: python tests/diag/run.py out/diag.exe
       - run: python tests/update_e2e.py out/old.exe out/new.exe
 
   release:
