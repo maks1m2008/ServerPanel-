@@ -22,7 +22,7 @@ const find = (...text) => { sh('uiautomator dump /sdcard/ui.xml >/dev/null 2>&1;
 const tap = async (...text) => { const b = await until('on the screen: ' + text.join(' or '), () => find(...text)); if (b) sh(`input tap ${(b[0] + b[2]) >> 1} ${(b[1] + b[3]) >> 1}`); };
 const attach = async () => { for (let i = 0; ; i++) { try {
   await device?.close().catch(() => { }); [device] = await _android.devices(); // anew every time: it holds on to pages that are gone
-  page = await (await device.webView({ pkg: PKG }, { timeout: 15000 })).page(); await page.emulateMedia({ colorScheme: null }); // the phone's theme, not the browser driver's await page.waitForFunction(() => window.S !== undefined || typeof S !== 'undefined', null, { timeout: 15000 }); page.setDefaultTimeout(20000); return; } catch (e) { if (i > 3) throw e; await sleep(1500); } } };
+  page = await (await device.webView({ pkg: PKG }, { timeout: 15000 })).page(); await page.emulateMedia({ colorScheme: null }); /* the phone's theme, not the browser driver's */ await page.waitForFunction(() => window.S !== undefined || typeof S !== 'undefined', null, { timeout: 15000 }); page.setDefaultTimeout(20000); return; } catch (e) { if (i > 3) throw e; await sleep(1500); } } };
 const launch = async () => { sh(`am start -W -n ${PKG}/.MainActivity`); await attach(); };
 const servers = () => page.waitForFunction(() => S.status?.servers.length > 3, null, { timeout: 40000 }).then(() => true);
 const hash = () => page.evaluate(() => location.hash), ev = (f, a) => page.evaluate(f, a);
