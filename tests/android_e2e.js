@@ -29,32 +29,35 @@ const shown = () => sh('dumpsys notification --noredact').split('NotificationRec
 /** Hands the phone what the laptop sent to Google, the way Google's app does it. */
 const deliver = m => sh(`am broadcast -a com.google.android.c2dm.intent.RECEIVE -n ${PKG}/com.google.firebase.iid.FirebaseInstanceIdReceiver --es google.message_id "id${Date.now()}" --es from 123 --es google.delivered_priority high --es m "${m.data.m}"`);
 
+/** One part of the test. A failure is reported and the next part goes on. */
+const part = async (name, f) => { console.log('-- ' + name); try { await f(); } catch (e) { ok(false, name + ' ran to its end', e); await shot('failed-' + name.replace(/\W+/g, '-')).catch(() => { }); } };
+
 (async () => {
-  [device] = await _android.devices();
-  adb('root'); await sleep(3000); adb('wait-for-device'); sh('settings put global hidden_api_policy 1; cmd uimode night yes');
+  try { adb('root'); } catch (e) { /* the connection closes while it restarts as root */ } await sleep(4000); adb('wait-for-device'); if (!sh('id').includes('uid=0')) throw new Error('not root');
+  [device] = await _android.devices(); sh('settings put global hidden_api_policy 1; cmd uimode night yes');
   adb('install', '-r', old); await launch();
 
-  // sign in
+  await part('sign in', async () => {
   await page.waitForSelector('.gate form'); await sleep(1500);
   ok(await ev(() => document.documentElement.classList.contains('phone') && parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top')) > 10), 'phone layout, room for the status bar');
   ok(await ev(() => App.tailscale()) === 'none', 'notices that Tailscale is missing'); await shot('01-sign-in');
   for (const [k, v] of Object.entries(LOGIN)) await page.fill(`[name=${k}]`, v);
   await ev(() => document.querySelector('.gate label.c input').checked = true); await page.click('.gate button.go'); await page.click('text=Trust and connect');
   ok(await servers(), 'signed in, servers listed'); await shot('02-servers');
-
-  // back button, coming back
+  });
+  await part('back button, coming back', async () => {
   await ev(() => call('start', { name: 'arena26.3' })); await until('a server starts', () => ev(() => server('arena26.3').state === 'running'), 60);
   await ev(() => cmd('arena26.3', 'fakejoin Fr1')); await until('a player is seen', () => ev(() => server('arena26.3').online === 1)); await shot('03-running');
   await ev(() => go('s/arena26.3')); await shot('04-server'); await ev(() => go('s/arena26.3/players')); await shot('05-players');
   sh('input keyevent 4'); await until('back leads to the server', async () => await hash() === '#/s/arena26.3'); sh('input keyevent 4'); await until('then to the list', async () => await hash() === '#/servers');
   sh('input keyevent 4'); await until('then out of the app', () => !front()); await launch(); ok(await servers(), 'coming back keeps the connection');
   await ev(() => go('terminal')); await sleep(1500); await page.click('#term'); sh("input text 'echo\\ on-the-phone'"); sh('input keyevent 66'); await sleep(1500); ok(await ev(() => { const b = T.term.buffer.active; return [...Array(b.length)].filter((_, i) => b.getLine(i).translateToString(true) === 'on-the-phone').length === 1; }), 'typing in the terminal'); await shot('06-terminal-keyboard'); sh('input keyevent 111');
-
-  // signs in by itself after the app was closed
+  });
+  await part('signs in by itself after the app was closed', async () => {
   sh('am force-stop ' + PKG); await launch(); ok(await servers(), 'signs in by itself with the saved password');
   const kept = sh(`run-as ${PKG} find . -name login.json -exec cat {} +`); ok(kept.includes(LOGIN.user) && !kept.includes(LOGIN.password), 'the saved password is encrypted', kept);
-
-  // notifications, set up with made-up files
+  });
+  await part('notifications, set up with made-up files', async () => {
   sh(`pm grant ${PKG} android.permission.POST_NOTIFICATIONS`);
   const key = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
   await ev(async key => {
@@ -70,15 +73,16 @@ const deliver = m => sh(`am broadcast -a com.google.android.c2dm.intent.RECEIVE 
   await until('shown on the phone', () => shown().includes('Laptop battery is at 15%')); sh('cmd statusbar expand-notifications'); await sleep(1500); await shot('08-notification');
   await tap('Stop server'); await sleep(2500); await attach(); await until('its button opens the Stop menu', () => ev(() => document.querySelector('dialog[open] h2')?.textContent === 'Stop arena26.3?'), 40); await shot('09-stop');
   await ev(() => Phone.back()); deliver({ data: { m: low.data.m.slice(0, 40) + 'AAAA' + low.data.m.slice(44) } }); await sleep(1500); ok(!/tag=charger/.test(shown()), 'a changed message is ignored');
-
-  // light theme, big text, turned sideways
+  });
+  await part('light theme, turned sideways', async () => {
   sh('cmd uimode night no'); await sleep(2500); await attach(); ok(await servers(), 'the theme changes while the app is open'); await ev(() => go('servers')); await shot('10-light');
   sh('settings put system accelerometer_rotation 0; settings put system user_rotation 1'); await sleep(2000); await shot('11-sideways'); ok(await ev(() => document.documentElement.scrollWidth <= innerWidth), 'fits sideways'); sh('settings put system user_rotation 0'); sh('cmd uimode night yes'); await sleep(2500); await attach(); await servers();
-
-  // update
+  });
+  await part('update', async () => {
   const version = () => sh('dumpsys package ' + PKG).match(/versionName=(\S+)/)[1]; ok(version() === '1.0.0', 'version 1.0.0 is installed');
   sh(`appops set ${PKG} REQUEST_INSTALL_PACKAGES allow`); published = true; await ev(() => checkUpdate()); await until('the update is offered', () => ev(() => U.release?.version === '1.1.0'), 40);
   await ev(() => { if (!document.querySelector('dialog[open]')) offerUpdate(); }); await shot('12-update'); await page.click('dialog[open] button.go'); await sleep(3000); await shot('13-confirm'); await tap('Update', 'Install');
   await until('Android installed it', () => version() === '1.1.0', 60); await sleep(1500); await launch(); ok(await servers(), 'signed in again after the update, without typing'); await ev(() => go('laptop')); await sleep(1000); await shot('14-laptop');
   ok(await ev(() => U.version === '1.1.0'), 'the new version runs');
+  });
 })().catch(async e => { ok(false, 'the test ran to its end', e); await shot('99-failed').catch(() => { }); }).finally(() => { fs.writeFileSync(shots + '/log.txt', adb('logcat', '-d', '-t', '3000')); if (bad) console.log(adb('logcat', '-d', '-t', '300', 'ServerPanel:V', 'AndroidRuntime:E', 'chromium:I', 'GoLog:V', '*:S')); hub.close(); google.close(); console.log(bad ? bad + ' FAILED' : 'All Android checks passed'); process.exit(bad ? 1 : 0); });
