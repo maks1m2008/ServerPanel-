@@ -323,22 +323,30 @@ func TestNotifyWindows(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	if shot := os.Getenv("PANEL_SHOT"); shot != "" {
 		o, err := exec.Command("powershell", "-NoProfile", "-Command", `Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-$s=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $b=New-Object System.Drawing.Bitmap $s.Width,$s.Height
-[System.Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); $b.Save('`+shot+`')`).CombinedOutput()
+Add-Type -Name K -Namespace P -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, int f, int e);'
+function Shot($to) { $s=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $b=New-Object System.Drawing.Bitmap $s.Width,$s.Height
+[System.Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); $b.Save($to) }
+# The machine at GitHub does not disturb, so the notification may only be in the list that Win+N opens.
+[P.K]::keybd_event(0x5B,0,0,0); [P.K]::keybd_event(0x4E,0,0,0); [P.K]::keybd_event(0x4E,0,2,0); [P.K]::keybd_event(0x5B,0,2,0)
+Start-Sleep 4; Shot '`+shot+`'`).CombinedOutput()
 		t.Log("screenshot: ", string(o), err)
 	}
 	p.Process.Kill() // the window closes
 	p.Wait()
 	time.Sleep(6 * time.Second)
-	n, _ := exec.Command("tasklist", "/fi", "imagename eq ServerPanel.exe", "/fo", "csv", "/nh").Output()
-	if c := strings.Count(string(n), "ServerPanel.exe"); c != 1 {
+	n, _ := exec.Command("powershell", "-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter "name='ServerPanel.exe'").CommandLine`).Output()
+	if c := strings.Count(string(n), "-background"); c != 1 {
 		t.Error("expected one background program: ", string(n))
 	}
 	if x, _ := f.count(); x != 1 || !signalNotifier(notifyPing) {
 		t.Error("the background program ended with the window")
 	}
 
-	// Opened again, then turned off.
+	// Opened again after an update: the background program of the old version is replaced.
+	state := func() (st notifyState) { readConf("notify-state.json", &st); return }
+	old := state()
+	old.Version = "0.0.1"
+	writeConf("notify-state.json", old)
 	p = exec.Command(exe, "-no-window")
 	out, _ = p.StdoutPipe()
 	p.Start()
@@ -347,10 +355,14 @@ $s=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $b=New-Object System.Dra
 	base, _, _ = strings.Cut(u, "/?")
 	web.Get(strings.TrimSpace(u))
 	post("/api/connect", map[string]any{"host": l.Host, "port": l.Port, "user": l.User, "password": l.Password})
+	until(t, "the new background program", 20*time.Second, func() bool {
+		x, _ := f.count()
+		return state().Version != "0.0.1" && state().State == "ready" && x == 1 && signalNotifier(notifyPing)
+	})
 	post("/api/notify", map[string]any{"on": false})
 	until(t, "the background program ends", 5*time.Second, func() bool { x, _ := f.count(); return x == 0 && !signalNotifier(notifyPing) })
-	if autostart() != "" {
-		t.Error("autostart is still there")
+	if a := autostart(); strings.Contains(a, "ServerPanel") {
+		t.Error("autostart is still there: ", a)
 	}
 	b, _ = os.ReadFile(filepath.Join(dir, "ServerPanel", "notify.json"))
 	if bytes.Contains(b, []byte("secret")) {
