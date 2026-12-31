@@ -1083,14 +1083,49 @@ cpu_prev = None
 
 
 POWER = Path(os.environ.get("MCPANEL_POWER", "/sys/class/power_supply"))
-bat_lock, bat_seen = threading.Lock(), collections.deque()      # (time, watts, watt-hours) since the state last changed
+BAT_LOG = DATA / "battery.json"         # how the charge moves, kept so that a new connection does not start over
+bat_lock, bat_seen = threading.Lock(), collections.deque()      # (time, watts) since the state last changed
 bat_state, bat_settled = None, 0
+
+
+def charge_speed(now, state, energy, unit, known):
+    """Remembers how fast the charge moves. Returns the speed per hour, and whether it moved at all.
+    Many laptops do not say how many watts they use, and some only change the charge every few minutes."""
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        boot = ""
+    log = read_json(BAT_LOG, {})
+    if not isinstance(log, dict) or log.get("unit") != unit:
+        log = {"unit": unit, "speeds": {}, "seen": []}
+    seen, speeds, was = log["seen"], log["speeds"], json.dumps(log)
+    if log.get("state") != state or log.get("boot") != boot or seen and not 0 <= now - seen[-1][0] < 1800 \
+            or seen and (energy > seen[-1][1]) == (state == "discharging") and energy != seen[-1][1]:
+        seen.clear()                                 # another run: do not measure across it
+    log.update(state=state, boot=boot)
+    if not seen or energy != seen[-1][1] and now - seen[-1][0] >= 20:
+        seen.append([now, energy])
+    while len(seen) > 3 and seen[1][0] < now - 1800:
+        del seen[1]
+    # the first entry is not a moment when the charge changed, so measure from the second
+    speed = known
+    if not speed and len(seen) > 2 and seen[-1][0] - seen[1][0] >= 120:
+        speed = abs(seen[-1][1] - seen[1][1]) / (seen[-1][0] - seen[1][0]) * 3600
+    old = speeds.get(state, 0)
+    if speed and abs(speed - old) > old * .05:
+        speeds[state] = speed
+    if json.dumps(log) != was and (not known or speeds.get(state) != old):
+        try:
+            write_atomic(BAT_LOG, json.dumps(log))
+        except OSError:
+            pass                                     # a full disk must not hide the battery
+    return speed or old, len(seen) > 1
 
 
 def battery(now=None):
     """Charge, whether it charges, and the time left at the average use of the last five minutes."""
     global bat_state, bat_settled
-    now = time.monotonic() if now is None else now
+    now = time.time() if now is None else now
     level = energy = full = watts = 0
     states, plugged, limit, cells = set(), False, 100, 0
     for d in sorted(POWER.glob("*")):
@@ -1157,14 +1192,18 @@ def battery(now=None):
             bat_settled = now + 20 if bat_state else now
             bat_state = state
             bat_seen.clear()
+        rate = 0
         if now >= bat_settled:
-            bat_seen.append((now, watts, energy))
-        while bat_seen and bat_seen[0][0] < now - (300 if watts else 1800):
-            bat_seen.popleft()
-        use = [w for _, w, _ in bat_seen if w]
-        rate = sum(use) / len(use) if use else 0
-        if not rate and bat_seen and now - bat_seen[0][0] >= 300:      # no power reading: see how fast the charge moves
-            rate = abs(energy - bat_seen[0][2]) / (now - bat_seen[0][0]) * 3600
+            # a running laptop never uses less than half a watt: such a reading is no reading
+            bat_seen.append((now, watts if watts >= .5 or state == "charging" else 0))
+            while bat_seen[0][0] < now - 300:
+                bat_seen.popleft()
+            use = [w for _, w in bat_seen if w]
+            rate = known = sum(use) / len(use) if use else 0
+            if state in ("charging", "discharging"):
+                rate, moved = charge_speed(now, state, energy, "Wh" if real else "%", known)
+                if state == "discharging" and plugged and not known and not moved:
+                    state = "idle"                   # some laptops say "Discharging" while the charger only holds the charge
     left = None
     if limit <= level:
         limit = 100
