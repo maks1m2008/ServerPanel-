@@ -77,11 +77,11 @@ const part = async (name, f) => { console.log('-- ' + name); try { await f(); } 
   await ev(() => Phone.back()); deliver({ data: { m: low.data.m.slice(0, 40) + 'AAAA' + low.data.m.slice(44) } }); await sleep(1500); ok(!/tag=charger/.test(shown()), 'a changed message is ignored');
   });
   await part('light theme, turned sideways', async () => {
-  sh('cmd uimode night no'); await sleep(2500); await attach(); ok(await servers() && await ev(() => !matchMedia('(prefers-color-scheme:dark)').matches), 'the theme changes while the app is open'); await ev(() => go('servers')); await shot('10-light');
+  sh('cmd statusbar collapse'); await launch(); sh('cmd uimode night no'); await sleep(2500); await attach(); ok(await servers() && await ev(() => !matchMedia('(prefers-color-scheme:dark)').matches), 'the theme changes while the app is open'); await ev(() => go('servers')); await shot('10-light');
   sh('settings put system accelerometer_rotation 0; settings put system user_rotation 1'); await sleep(2000); await shot('11-sideways'); ok(await ev(() => document.documentElement.scrollWidth <= innerWidth), 'fits sideways'); sh('settings put system user_rotation 0'); sh('cmd uimode night yes'); await sleep(2500); await attach(); await servers();
   });
   await part('update', async () => {
-  const version = () => sh('dumpsys package ' + PKG).match(/versionName=(\S+)/)[1]; ok(version() === '1.0.0', 'version 1.0.0 is installed');
+  sh('settings put system user_rotation 0'); await launch(); await servers(); const version = () => sh('dumpsys package ' + PKG).match(/versionName=(\S+)/)[1]; ok(version() === '1.0.0', 'version 1.0.0 is installed');
   sh(`appops set ${PKG} REQUEST_INSTALL_PACKAGES allow`); published = true; await ev(() => checkUpdate()); await until('the update is offered', () => ev(() => U.release?.version === '1.1.0'), 40);
   await ev(() => { if (!document.querySelector('dialog[open]')) offerUpdate(); }); await shot('12-update'); await page.click('dialog[open] button.go'); await sleep(3000); await shot('13-confirm'); await tap('Update', 'Install');
   await until('Android installed it', () => version() === '1.1.0', 60); await sleep(1500); await launch(); ok(await servers(), 'signed in again after the update, without typing'); await ev(() => go('laptop')); await sleep(1000); await shot('14-laptop');

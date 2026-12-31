@@ -74,7 +74,8 @@ class Push {
 
     static NotificationCompat.Builder note(Context c, String channel, String title, String text, String page) {
         return new NotificationCompat.Builder(c, channel).setSmallIcon(R.drawable.ic_notify).setColor(c.getColor(R.color.accent)).setContentTitle(title).setContentText(text)
-                .setStyle(new NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(open(c, page)).setAutoCancel(true);
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(open(c, page)).setAutoCancel(true)
+                .setGroup(channel); // else Android folds them all into one, which hides the battery's buttons
     }
 
     /** Opens the app on one of its pages. The page is part of the address, so that every notification keeps its own. */
