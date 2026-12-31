@@ -2,7 +2,9 @@ Run ./build.sh on Debian or Ubuntu. It creates ServerPanel.exe in your home fold
 main.go      local web interface, uploads, downloads, terminal
 session.go   SSH connection
 remote/      runs on the server (agent.py), plus bundled idle.py and start.sh
-web/         interface (no framework, ready to reuse on Android)
+web/         interface (no framework). phone.js and phone.css change it into the phone layout, only inside the Android app
+android/     the Android app: a window for the same interface (Java) and core.sh, which builds the Go code as its library
+os_*.go      what differs between Windows, Android and Linux
 seeds/       seed search: seeds.c and how web/seeds.wasm is built from it (cubiomes, MIT licence)
 worldmap.go  the map on the Players page: reads chunks from the world files over SFTP and draws them on the PC
 mapcolors/   block colours for the map, and how colors.txt is made from Mojang's server file
@@ -11,5 +13,8 @@ itemdata/    how much wear items take and potion colours, and how items.txt is m
 update.go    finds a newer release on GitHub, downloads it, swaps the program file, starts it
 
 New version: change VERSION, add a section with "- " lines to CHANGELOG.md (the app shows them), push to main.
-GitHub (.github/workflows/release.yml) builds it, tries a real update on Windows and publishes ServerPanel.exe.
+GitHub (.github/workflows/release.yml) builds it, tries a real update on Windows and on an emulated phone, and publishes ServerPanel.exe and ServerPanel.apk.
+The Android app is signed with the key in the repository's secret ANDROID_KEY (a PKCS12 file in base64). Without the secret the release has no .apk.
+Android only accepts an update signed with the same key, so the key must never change or get lost. It must never be committed.
+The Android app is built by GitHub only. By hand it needs the Android SDK and NDK: android/core.sh arm64 android/libs, then android/gradlew assembleRelease in android/.
 A build made by hand with build.sh does not look for updates, unless UPDATE_REPO=owner/name is set.

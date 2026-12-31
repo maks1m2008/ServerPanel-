@@ -6,6 +6,7 @@ apt-get install -y -qq openssh-server cron screen >/dev/null
 mkdir -p /home/claude/srv /run/sshd /run/screen; chmod 1777 /run/screen
 cp idle.py overlap_chart.py start.sh /home/claude/srv/; chmod +x /home/claude/srv/*
 (cd fakejava && GO111MODULE=off go build -o /tmp/fakejava main.go)
+rm -f /usr/lib/jvm/{temurin-25-jdk,java-21-openjdk}-amd64/bin/java # it may be in use
 bash setup.sh
 mkdir -p /home/player/power/{AC,BAT0}
 echo Mains > /home/player/power/AC/type; echo 1 > /home/player/power/AC/online
