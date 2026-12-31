@@ -261,6 +261,19 @@ func TestNotifier(t *testing.T) {
 	until(t, "back after the right password", 5*time.Second, connected)
 }
 
+// desktop presses keys and takes pictures of the screen on Windows.
+func desktop(t *testing.T, script string) {
+	o, err := exec.Command("powershell", "-NoProfile", "-Command", `Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+Add-Type -Name K -Namespace P -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, int f, int e);'
+function Key { $a=@($args[0]); foreach ($k in $a) { [P.K]::keybd_event($k,0,0,0) }; [array]::Reverse($a); foreach ($k in $a) { [P.K]::keybd_event($k,0,2,0) } }
+function Shot($to) { $s=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $b=New-Object System.Drawing.Bitmap $s.Width,$s.Height
+[System.Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); $b.Save($to) }
+`+script).CombinedOutput()
+	if err != nil || len(o) > 0 {
+		t.Log("desktop: ", string(o), err)
+	}
+}
+
 // TestNotifyWindows uses the real program on Windows: set PANEL_EXE to its path.
 func TestNotifyWindows(t *testing.T) {
 	exe := os.Getenv("PANEL_EXE")
@@ -319,17 +332,14 @@ func TestNotifyWindows(t *testing.T) {
 		t.Error("the password is not encrypted")
 	}
 	startDetached(exe, "-background") // a second one must not stay
+	shot := os.Getenv("PANEL_SHOT")
+	if shot != "" { // The machine at GitHub does not disturb. Win+N opens a list whose first button changes that.
+		desktop(t, "Key 0x5B,0x4E; Start-Sleep 2; Key 0x0D; Start-Sleep 1; Key 0x1B; Start-Sleep 1")
+	}
 	post("/api/call", map[string]any{"method": "pc_test"})
-	time.Sleep(3 * time.Second)
-	if shot := os.Getenv("PANEL_SHOT"); shot != "" {
-		o, err := exec.Command("powershell", "-NoProfile", "-Command", `Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-Add-Type -Name K -Namespace P -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, int f, int e);'
-function Shot($to) { $s=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $b=New-Object System.Drawing.Bitmap $s.Width,$s.Height
-[System.Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); $b.Save($to) }
-# The machine at GitHub does not disturb, so the notification may only be in the list that Win+N opens.
-[P.K]::keybd_event(0x5B,0,0,0); [P.K]::keybd_event(0x4E,0,0,0); [P.K]::keybd_event(0x4E,0,2,0); [P.K]::keybd_event(0x5B,0,2,0)
-Start-Sleep 4; Shot '`+shot+`'`).CombinedOutput()
-		t.Log("screenshot: ", string(o), err)
+	time.Sleep(2 * time.Second)
+	if shot != "" {
+		desktop(t, "Shot '"+shot+"'")
 	}
 	p.Process.Kill() // the window closes
 	p.Wait()
