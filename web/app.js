@@ -123,6 +123,12 @@ const isUp = s => ["running", "starting", "paused"].includes(s.state);
 const says = s => ({
   running: s.online ? `${s.online} of ${s.max} online` : "Running, nobody online", starting: "Starting",
   paused: "Paused, waiting for players", sleeping: "Asleep, wakes when someone joins", off: "Off" })[s.state];
+// a planned stop counts down on the page between two status answers
+const stopText = name => { const p = server(name)?.stopping; if (!p) return "";
+  const n = Math.max(0, Math.round((p.until - Date.now()) / 1000)), two = x => String(x).padStart(2, "0"), hr = Math.floor(n / 3600);
+  return n ? `${p.off ? "Turns off" : "Stops"} in ${hr ? hr + ":" + two(Math.floor(n / 60) % 60) : Math.floor(n / 60)}:${two(n % 60)}` : "Stopping"; };
+const stopLine = s => s.stopping && h("p.shade", {}, h("b.num", { "data-stop": s.name }, stopText(s.name)));
+setInterval(() => document.querySelectorAll("[data-stop]").forEach(e => { e.textContent = stopText(e.dataset.stop); }), 1000);
 
 let polling = 0;
 async function refresh() {
@@ -130,6 +136,7 @@ async function refresh() {
   const n = ++polling;
   try {
     const st = await call("status"); if (n !== polling) return;
+    for (const s of st.servers) if (s.stopping) s.stopping.until = Date.now() + s.stopping.left * 1000;
     S.status = st; S.page?.update?.(); sidebar();
     for (const j of st.jobs) onJob({ ...j });
     // a task that ended while we were disconnected sends no final message
@@ -244,17 +251,22 @@ const start = s => act(async () => {
 });
 const stop = s => act(async () => {
   const off = h("input", { type: "radio", name: "m", value: "off", style: "width:18px;min-height:18px;margin:2px 0 0" }), nap = h("input", { type: "radio", name: "m", checked: true, style: "width:18px;min-height:18px;margin:2px 0 0" });
+  const at = h("select", { onchange: () => hint() }, options([["0", "Now"], ["1", "In 1 minute"], ["5", "In 5 minutes"], ["10", "In 10 minutes"], ["15", "In 15 minutes"], ["30", "In 30 minutes"], ["60", "In 1 hour"], ["120", "In 2 hours"]], "0")), note = h("p.small.soft", { role: "status" });
+  const hint = () => { note.textContent = +at.value ? "Players get a warning in the game chat now and again as the time runs out, the last one 10 seconds before. You can cancel it, and it also works with this app closed." : "Players get no warning."; };
+  hint();
   if (!await dialog(`Stop ${s.name}?`, [s.online > 0 && h("p", {}, `${s.players.join(", ") || s.online + " players"} will be disconnected.`),
     s.watched && h("label.c", {}, nap, h("span", {}, h("b", {}, "Put it to sleep"), h("br"), h("span.soft", {}, "It starts again when someone joins"))),
-    s.watched && h("label.c", {}, off, h("span", {}, h("b", {}, "Turn it off"), h("br"), h("span.soft", {}, "Nobody can start it by joining")))], { confirm: "Stop", danger: s.online > 0 })) return;
-  await call("stop", { name: s.name, off: off.checked || !s.watched }); refresh();
+    s.watched && h("label.c", {}, off, h("span", {}, h("b", {}, "Turn it off"), h("br"), h("span.soft", {}, "Nobody can start it by joining"))), field("When", at), note], { confirm: "Stop", danger: s.online > 0 })) return;
+  const how = { name: s.name, off: off.checked || !s.watched };
+  await (+at.value ? call("stop_later", { ...how, minutes: +at.value }) : call("stop", how)); refresh();
 });
+const keepOn = s => s.stopping && h("button", { onclick: act(async () => { await call("stop_cancel", { name: s.name }); ok("The stop is cancelled"); refresh(); }) }, "Cancel stop");
 const restart = s => act(async () => { if (s.online && !await sure(`Restart ${s.name}?`, `${s.players.join(", ") || s.online + " players"} will be disconnected for about a minute.`, "Restart")) return; await call("restart", { name: s.name }); refresh(); });
 function controls(s) {
-  if (isUp(s)) return [h("button", { onclick: stop(s) }, "Stop"), s.state !== "starting" && h("button", { onclick: restart(s) }, "Restart")];
+  if (isUp(s)) return [keepOn(s), h("button", { onclick: stop(s) }, "Stop"), s.state !== "starting" && h("button", { onclick: restart(s) }, "Restart")];
   return [h("button.go", { onclick: start(s) }, "Start"),
     s.state === "sleeping" ? h("button", { onclick: act(async () => { await call("stop", { name: s.name, off: true }); refresh(); }) }, "Turn off")
-      : !running() && h("button", { title: "The server starts by itself when someone joins", onclick: act(async () => { await call("sleep", { name: s.name }); refresh(); }) }, "Let players wake it")];
+      : !running() && h("button", { title: "The server starts by itself when someone joins", onclick: act(async () => { await call("sleep", { name: s.name }); refresh(); }) }, "Let players wake it"), keepOn(s)];
 }
 
 // ---------------------------------------------------------------- servers
@@ -263,10 +275,10 @@ function pageServers() {
   m.append(h("div.page", {}, h("div.head", {}, h("h1", {}, "Servers"), h("button", { onclick: act(createServer) }, "New server")), box));
   return { update() {
     if (!S.status) { box.replaceChildren(h("p.empty", {}, "Loading your servers")); return; }
-    const key = JSON.stringify(S.status.servers.map(s => ({ ...s, uptime: Math.floor((s.uptime || 0) / 60) }))); if (key === last) return; last = key;
+    const key = JSON.stringify(S.status.servers.map(s => ({ ...s, stopping: s.stopping?.id, uptime: Math.floor((s.uptime || 0) / 60) }))); if (key === last) return; last = key;
     const main = S.status.servers.find(isUp) || S.status.servers.find(s => s.state === "sleeping"), rest = S.status.servers.filter(s => s !== main).sort((a, b) => (b.last || 0) - (a.last || 0));
     box.replaceChildren(...[main && h("div.sky.hero", {}, scene(main.name, main.state), h("a.name.shade", { href: link(main.name) }, main.name),
-      h("p.shade", {}, says(main) + (isUp(main) && main.uptime ? `, up ${dur(main.uptime)}` : "")), h("p.shade", {}, main.players.join(", ")), h("div.row.wrap", {}, controls(main), h("a.btn", { href: link(main.name), style: "color:var(--ink)" }, "Open"))),
+      h("p.shade", {}, says(main) + (isUp(main) && main.uptime ? `, up ${dur(main.uptime)}` : "")), h("p.shade", {}, main.players.join(", ")), stopLine(main), h("div.row.wrap", {}, controls(main), h("a.btn", { href: link(main.name), style: "color:var(--ink)" }, "Open"))),
       rest.length ? h("div.list", {}, rest.map(s => h("div.item", {}, h("div.sky.thumb", {}, scene(s.name, s.state)),
         h("div.grow", {}, h("a.t", { href: link(s.name) }, s.name), h("p.small.soft", {}, `${s.version ? "Paper " + s.version : "No Paper file"}, last used ${when(s.last)}`)), s.boot && h("span.tag", {}, "At laptop start"), h("button", { onclick: start(s) }, "Start"))))
         : !main && h("p.empty", {}, "There are no servers in your home folder yet. Create the first one with New server.")].filter(Boolean));
@@ -296,8 +308,8 @@ function pageServer(name, tab) {
   const up = () => {
     const s = server(name); if (!S.status) return;
     if (!s) { page.replaceChildren(h("div.page", {}, h("h1", {}, `${name} is not on the laptop any more`), h("p", { style: "margin-top:12px" }, h("a.btn", { href: "#/servers" }, "Back to servers")))); return; }
-    const key = JSON.stringify([s.state, s.online, s.players, s.version, s.watched, s.boot, Math.floor((s.uptime || 0) / 60), !!running()]);
-    if (key !== last) { last = key; band.replaceChildren(scene(name, s.state), h("div", {}, h("h1.shade", {}, name), h("p.shade", {}, `${says(s)}${isUp(s) && s.uptime ? `, up ${dur(s.uptime)}` : ""}. ${s.version ? "Paper " + s.version : ""}`)), h("div.row.wrap", {}, controls(s))); paint(); }
+    const key = JSON.stringify([s.state, s.online, s.players, s.version, s.watched, s.boot, s.stopping?.id, Math.floor((s.uptime || 0) / 60), !!running()]);
+    if (key !== last) { last = key; band.replaceChildren(scene(name, s.state), h("div", {}, h("h1.shade", {}, name), h("p.shade", {}, `${says(s)}${isUp(s) && s.uptime ? `, up ${dur(s.uptime)}` : ""}. ${s.version ? "Paper " + s.version : ""}`), stopLine(s)), h("div.row.wrap", {}, controls(s))); paint(); }
     if (!inner) inner = TABS[tab][1](body, name, s) || {};
     inner.update?.(s);
   };

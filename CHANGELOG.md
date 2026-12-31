@@ -11,6 +11,11 @@ The top section is shown in the app when it offers an update.
 - Point at a bundle or shulker box in an inventory to see pictures of everything inside. Click it to open it, also when it is inside another one
 - Bundles on servers older than 1.20.5 show what is inside
 - Leaving and coming back within a minute counts as one session in the playtime chart
+## 1.5.0
+
+- Stop a server later: in the Stop menu choose when, from 1 minute to 2 hours. Players are warned in the game chat right away and again as the time runs out, the last time 10 seconds before
+- The warnings come in each player's game language when the sleep watcher knows it, otherwise in Ukrainian and English
+- The time left is shown on the server, and Cancel stop calls it off. The countdown goes on when the app is closed
 
 ## 1.3.0
 
