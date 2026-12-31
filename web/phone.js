@@ -16,6 +16,9 @@ const glyph = (name, size = 22) => { const s = document.createElement("span"); s
 /** The buttons of a list row: as they are on a PC, behind one button on a phone. */
 const more = (title, ...buttons) => { const b = buttons.flat().filter(Boolean); return !PHONE || !b.length ? b : h("button.flat.dots", { type: "button", "aria-label": "More for " + title, onclick: () => Phone.sheet(title, b) }, glyph("more")); };
 
+/** What can be worth a notification, on the phone and on the PC. */
+const KINDS = [["Servers", [["paused", "Paused", "Nobody was online for a minute"], ["sleep", "Went to sleep", "Nobody came back, so it shut down"], ["woke", "Woke up", "Someone joined a paused or sleeping server"]]], ["Laptop", [["battery", "Battery low", "At 30%, and again at 15%"], ["charger", "Charger unplugged", "The laptop started running on battery"], ["plugged", "Charger plugged in", "The laptop has power again"]]]];
+
 const Phone = {
   nav: [["servers", "Servers"], ["files", "Storage"], ["terminal", "Terminal"], ["laptop", "Laptop"]],
   /** Native calls that are missing in a browser do nothing. */
@@ -118,7 +121,6 @@ const Phone = {
   },
   notifications() {
     const m = $("main"), box = h("div.page", {}); m.append(h("header.bar", {}, Phone.bar("Notifications", "They arrive with the app closed too", "#/laptop")), box);
-    const KINDS = [["Servers", [["paused", "Paused", "Nobody was online for a minute"], ["sleep", "Went to sleep", "Nobody came back, so it shut down"], ["woke", "Woke up", "Someone joined a paused or sleeping server"]]], ["Laptop", [["battery", "Battery low", "At 30%, and again at 15%"], ["charger", "Charger unplugged", "The laptop started running on battery"]]]];
     const setup = act(async () => {
       const f = await pick("", true); if (!f.length) return;
       const paths = []; for (const x of f.slice(0, 4)) paths.push(await upload(x));
@@ -134,7 +136,7 @@ const Phone = {
       const c = await call("push_get");
       if (!c.ready) return void box.replaceChildren(h("p", { style: "margin-bottom:14px" }, "The laptop can tell this phone when a server pauses or wakes up, and when its battery is low. This needs a free Firebase project of your own. You set it up once."), ...steps());
       box.replaceChildren(state, ...KINDS.map(([t, l]) => h("section", {}, h("h2", {}, t), h("div.list", {}, l.map(([k, a, b]) => h("label.item", {}, h("div.grow", {}, h("b", {}, a), h("p.small.soft", {}, b)), h("input", { type: "checkbox", checked: c.kinds[k], onchange: async e => { c.kinds[k] = e.target.checked; try { await call("push_kinds", { kinds: c.kinds }); } catch (x) { e.target.checked = c.kinds[k] = !c.kinds[k]; oops(x); } } })))))),
-        h("p.soft", { style: "margin:18px 0" }, "The laptop sends these. If it loses power or internet, it can't send any."), h("button.wide", { onclick: act(async () => { await call("push_test"); ok("Sent. It should arrive in a few seconds"); }) }, "Send a test"),
+        h("p.soft", { style: "margin:18px 0" }, "The laptop sends these. If it loses power or internet, it can't send any. If none arrive while Tailscale is on, open App split tunneling in the Tailscale app and tick Google Play services and Google Services Framework."), h("button.wide", { onclick: act(async () => { try { await Phone.register(true); note(); } catch (e) { note(e); throw e; } await call("push_test"); ok("Sent. It should arrive in a few seconds"); }) }, "Send a test"),
         h("details", { style: "margin-top:22px" }, h("summary", {}, "Change the Firebase project"), h("p.small.soft", { style: "margin:8px 0" }, "Project: " + c.project), ...steps(true), h("button.danger.wide", { style: "margin-top:14px", onclick: act(async () => { if (!await sure("Turn off notifications?", "The laptop forgets the two files and this phone.", "Turn off")) return; await call("push_off"); draw(); }) }, "Turn off notifications")));
     }
     draw().then(() => Phone.register(true)).then(() => note()).catch(e => state.isConnected ? note(e) : oops(e));

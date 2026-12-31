@@ -1,11 +1,15 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"net"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // Run with: go test -run SignIn . (set GOPATH as build.sh does)
@@ -58,5 +62,44 @@ func TestSignInErrors(t *testing.T) {
 				t.Fatalf("got %#v", err)
 			}
 		})
+	}
+}
+
+// Tailscale SSH sends a link and says nothing more until it is opened.
+func TestSignInApproval(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(key)
+	hung := make(chan bool, 1)
+	cfg := &ssh.ServerConfig{
+		NoClientAuth:   true,
+		BannerCallback: func(ssh.ConnMetadata) string { return "# To authenticate, visit: https://login.tailscale.com/a/test\n" },
+		NoClientAuthCallback: func(ssh.ConnMetadata) (*ssh.Permissions, error) {
+			time.Sleep(2 * time.Second)
+			return nil, nil
+		},
+	}
+	cfg.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_, _, _, err = ssh.NewServerConn(c, cfg)
+		hung <- err == nil
+	}()
+	began := time.Now()
+	_, err = Connect(Login{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, User: "player", Password: "x"}, fingerprint(signer.PublicKey()), nil)
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "approval" || !strings.Contains(ue.Detail, "login.tailscale.com/a/test") || time.Since(began) > time.Second {
+		t.Fatalf("got %#v after %v", err, time.Since(began))
+	}
+	if !<-hung {
+		t.Fatal("the connection did not stay open for the approval")
 	}
 }

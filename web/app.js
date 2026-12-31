@@ -175,7 +175,7 @@ function banner() { const b = $(".lost"); if (S.lost && !b) $("main")?.prepend(h
 // ---------------------------------------------------------------- sign in
 async function login(msg, left) {
   document.title = "Server Panel"; S.page = null;
-  const st = await fetch("/api/state").then(r => r.json()).catch(() => ({ saved: {} })), sv = st.saved;
+  const st = await fetch("/api/state").then(r => r.json()).catch(() => ({ saved: {} })), sv = st.saved; S.canNotify = st.canNotify;
   const host = h("input", { value: sv.host || "", placeholder: "100.101.102.103", required: true, autocomplete: "off", spellcheck: false, name: "host" }),
     port = h("input", { type: "number", min: 1, max: 65535, value: sv.port || 22, required: true, name: "port" }),
     user = h("input", { value: sv.user || "", required: true, autocomplete: "off", spellcheck: false, name: "user" }),
@@ -194,6 +194,7 @@ async function login(msg, left) {
       if (x.code === "key_new" || x.code === "key_changed") {
         show(x.message, x.code === "key_changed", [h("p", {}, "Its fingerprint: ", h("code", {}, x.detail)),
           h("button", { type: "button", style: "margin-top:8px", onclick: () => { trust = x.detail; f.requestSubmit(); } }, "Trust and connect")]);
+      } else if (x.code === "approval") { const u = x.detail.match(/https:\/\/login\.tailscale\.com\/\S+/)[0]; show(x.message, false, h("p", {}, h("a", { href: u, target: "_blank", rel: "noreferrer" }, u)));
       } else { show(x.message, true, x.detail && h("details", {}, h("summary", {}, "Details"), h("code", {}, x.detail))); if (x.code === "auth") pass.focus(); }
     } finally { go.disabled = false; go.textContent = "Connect"; }
   } }, h("h1", {}, "Connect to your server"), note,
@@ -211,7 +212,7 @@ async function login(msg, left) {
 // ---------------------------------------------------------------- frame and routes
 function frame() {
   $("#app").replaceChildren(h("div.frame", {},
-    h("nav", {}, ...(PHONE ? Phone.nav : [["servers", "Servers"], ["files", "Storage"], ["terminal", "Terminal"]]).map(([p, t]) => h("a", { href: "#/" + p, "data-p": p }, PHONE && glyph(p), t)), h("div.machine", { id: "machine" }), h("div.version", { id: "version" })),
+    h("nav", {}, ...(PHONE ? Phone.nav : [["servers", "Servers"], ["files", "Storage"], ["terminal", "Terminal"], ...(S.canNotify ? [["notifications", "Notifications"]] : [])]).map(([p, t]) => h("a", { href: "#/" + p, "data-p": p }, PHONE && glyph(p), t)), h("div.machine", { id: "machine" }), h("div.version", { id: "version" })),
     h("main", {})));
   versionLine();
 }
@@ -236,9 +237,9 @@ function route() {
   if (!S.info || !$("main")) return;
   const [p, a, b] = location.hash.slice(2).split("/").map(decodeURIComponent);
   S.page?.leave?.(); S.page = null;
-  document.querySelectorAll("nav a").forEach(x => { const on = x.dataset.p === (p === "s" || p === "base" ? "servers" : p === "notifications" ? "laptop" : p || "servers"); x.classList.toggle("on", on); on ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"); });
+  document.querySelectorAll("nav a").forEach(x => { const on = x.dataset.p === (p === "s" || p === "base" ? "servers" : PHONE && p === "notifications" ? "laptop" : p || "servers"); x.classList.toggle("on", on); on ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"); });
   const m = $("main"); m.replaceChildren(); m.scrollTop = 0;
-  const f = { files: pageFiles, terminal: pageTerminal, base: pageBase, s: () => pageServer(a, b || "overview"), ...(PHONE && { laptop: Phone.laptop, notifications: Phone.notifications }) }[p] || pageServers;
+  const f = { files: pageFiles, terminal: pageTerminal, base: pageBase, s: () => pageServer(a, b || "overview"), ...(S.canNotify && { notifications: pageNotify }), ...(PHONE && { laptop: Phone.laptop, notifications: Phone.notifications }) }[p] || pageServers;
   $(".frame").classList.toggle("inner", PHONE && ["s", "notifications", "base"].includes(p));
   S.page = f(a) || {}; S.page.update?.(); banner(); paint(); if (PHONE) Phone.bars();
 }
@@ -993,10 +994,28 @@ function offerUpdate() {
 }
 setInterval(checkUpdate, 6 * 3600e3);
 
+// ---------------------------------------------------------------- notifications on the PC
+function pageNotify() {
+  const box = h("div", {}), state = h("p.small.soft", { role: "status" }); let c, busy = false;
+  $("main").append(h("div.page", { style: "max-width:720px" }, h("div.head", {}, h("h1", {}, "Notifications")), box));
+  const set = async q => { busy = true; try { c = await post("/api/notify", q); } finally { busy = false; } draw(); };
+  const line = (t, sub, on, change) => h("label.item", {}, h("div.grow", {}, h("b", {}, t), h("p.small.soft", {}, sub)), h("input", { type: "checkbox", checked: on, onchange: async e => { const i = e.target; i.disabled = true; try { await change(i.checked); } catch (x) { i.checked = !i.checked; oops(x); } finally { i.disabled = false; } } }));
+  const say = () => { state.className = "small " + (c.error && c.state !== "ready" ? "warn" : "soft"); state.textContent = { ready: "Connected to the laptop", connecting: "Connecting to the laptop", waiting: `Can't reach the laptop now, trying again by itself. ${c.error}`, stopped: `Stopped: ${c.error} Disconnect here and connect again.` }[c.state] || "Starting"; };
+  function draw() {
+    if (!box.isConnected) return;
+    const main = line("Show notifications on this PC", "Also when Server Panel is closed. A small part of it starts with Windows and stays beside the clock. It keeps your sign-in details on this PC, encrypted.", c.on, on => set({ on }));
+    box.replaceChildren(h("section.list", {}, main), ...(c.on ? [h("div", { style: "margin:10px 4px 26px" }, state), ...KINDS.map(([t, l]) => h("section", {}, h("h2", {}, t), h("div.list", {}, l.map(([k, a, b]) => line(a, b, c.kinds[k] !== false, on => set({ kinds: { ...c.kinds, [k]: on } }))))))
+      , h("div.row", { style: "margin-top:20px" }, h("button", { onclick: act(async () => { await call("pc_test"); ok("Sent. It should appear in a few seconds"); }) }, "Send a test"), h("p.small.soft.grow", {}, "Nothing appears? Check that Do not disturb is off in Windows."))] : [])); say();
+  }
+  const look = async () => { if (busy) return; const x = await post("/api/notify/look").catch(() => null); if (!x || busy) return; const same = c && c.on === x.on; c = x; same ? say() : draw(); };
+  look(); return { update: look };
+}
+
 // ---------------------------------------------------------------- go
 (async () => {
   listen();
   const st = await fetch("/api/state").then(r => r.json()).catch(() => ({}));
+  S.canNotify = st.canNotify;
   if (st.info) { S.info = st.info; S.host = st.host; frame(); route(); refresh(); if (PHONE) Phone.register().catch(() => { }); } else await login();
   checkUpdate();
 })();

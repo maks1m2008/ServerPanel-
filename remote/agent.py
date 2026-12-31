@@ -1083,14 +1083,49 @@ cpu_prev = None
 
 
 POWER = Path(os.environ.get("MCPANEL_POWER", "/sys/class/power_supply"))
-bat_lock, bat_seen = threading.Lock(), collections.deque()      # (time, watts, watt-hours) since the state last changed
+BAT_LOG = DATA / "battery.json"         # how the charge moves, kept so that a new connection does not start over
+bat_lock, bat_seen = threading.Lock(), collections.deque()      # (time, watts) since the state last changed
 bat_state, bat_settled = None, 0
+
+
+def charge_speed(now, state, energy, unit, known):
+    """Remembers how fast the charge moves. Returns the speed per hour, and whether it moved at all.
+    Many laptops do not say how many watts they use, and some only change the charge every few minutes."""
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        boot = ""
+    log = read_json(BAT_LOG, {})
+    if not isinstance(log, dict) or log.get("unit") != unit:
+        log = {"unit": unit, "speeds": {}, "seen": []}
+    seen, speeds, was = log["seen"], log["speeds"], json.dumps(log)
+    if log.get("state") != state or log.get("boot") != boot or seen and not 0 <= now - seen[-1][0] < 1800 \
+            or seen and (energy > seen[-1][1]) == (state == "discharging") and energy != seen[-1][1]:
+        seen.clear()                                 # another run: do not measure across it
+    log.update(state=state, boot=boot)
+    if not seen or energy != seen[-1][1] and now - seen[-1][0] >= 20:
+        seen.append([now, energy])
+    while len(seen) > 3 and seen[1][0] < now - 1800:
+        del seen[1]
+    # the first entry is not a moment when the charge changed, so measure from the second
+    speed = known
+    if not speed and len(seen) > 2 and seen[-1][0] - seen[1][0] >= 120:
+        speed = abs(seen[-1][1] - seen[1][1]) / (seen[-1][0] - seen[1][0]) * 3600
+    old = speeds.get(state, 0)
+    if speed and abs(speed - old) > old * .05:
+        speeds[state] = speed
+    if json.dumps(log) != was and (not known or speeds.get(state) != old):
+        try:
+            write_atomic(BAT_LOG, json.dumps(log))
+        except OSError:
+            pass                                     # a full disk must not hide the battery
+    return speed or old, len(seen) > 1
 
 
 def battery(now=None):
     """Charge, whether it charges, and the time left at the average use of the last five minutes."""
     global bat_state, bat_settled
-    now = time.monotonic() if now is None else now
+    now = time.time() if now is None else now
     level = energy = full = watts = 0
     states, plugged, limit, cells = set(), False, 100, 0
     for d in sorted(POWER.glob("*")):
@@ -1157,14 +1192,18 @@ def battery(now=None):
             bat_settled = now + 20 if bat_state else now
             bat_state = state
             bat_seen.clear()
+        rate = 0
         if now >= bat_settled:
-            bat_seen.append((now, watts, energy))
-        while bat_seen and bat_seen[0][0] < now - (300 if watts else 1800):
-            bat_seen.popleft()
-        use = [w for _, w, _ in bat_seen if w]
-        rate = sum(use) / len(use) if use else 0
-        if not rate and bat_seen and now - bat_seen[0][0] >= 300:      # no power reading: see how fast the charge moves
-            rate = abs(energy - bat_seen[0][2]) / (now - bat_seen[0][0]) * 3600
+            # a running laptop never uses less than half a watt: such a reading is no reading
+            bat_seen.append((now, watts if watts >= .5 or state == "charging" else 0))
+            while bat_seen[0][0] < now - 300:
+                bat_seen.popleft()
+            use = [w for _, w in bat_seen if w]
+            rate = known = sum(use) / len(use) if use else 0
+            if state in ("charging", "discharging"):
+                rate, moved = charge_speed(now, state, energy, "Wh" if real else "%", known)
+                if state == "discharging" and plugged and not known and not moved:
+                    state = "idle"                   # some laptops say "Discharging" while the charger only holds the charge
     left = None
     if limit <= level:
         limit = 100
@@ -1243,12 +1282,14 @@ def status():
             "home": str(HOME)}
 
 
-# ---------------------------------------------------------------- notifications on the phone
+# ---------------------------------------------------------------- notifications on the phone and the PC
 # A copy of this file stays on the laptop and runs as "agent.py notify". It watches the servers without ever
 # connecting to them, and sends through Google's Firebase, which can wake a sleeping phone. The text is
 # encrypted with a key that only the laptop and the phone have.
+# The PC needs no Google: it keeps a connection open and reads the news file as it grows (notify.go).
 PUSH, PUSH_CODE, PUSH_LOCK = DATA / "push.json", DATA / "agent.py", DATA / "notify.lock"
-KINDS = ("paused", "sleep", "woke", "battery", "charger")
+PC, NEWS = DATA / "pc-notify", DATA / "news.jsonl"
+KINDS = ("paused", "sleep", "woke", "battery", "charger", "plugged")
 FCM = os.environ.get("MCPANEL_FCM", "https://fcm.googleapis.com")
 FCM_TOKEN = os.environ.get("MCPANEL_FCM_TOKEN", "https://oauth2.googleapis.com/token")
 push_lock = threading.Lock()
@@ -1423,7 +1464,31 @@ def push_test():
     except OSError as e:
         raise Err(f"The laptop could not reach Google: {e}")
     if not n:
-        raise Err("No phone is registered yet. Allow notifications on the phone and try again")
+        raise Err("No phone is registered yet. Open Notifications on the phone, it says there what is missing")
+
+
+def pc_notify(on):
+    """The PC wants the news, or no longer."""
+    PC.touch() if on else PC.unlink(missing_ok=True)
+    notify_start()
+
+
+def pc_test():
+    news_add({"kind": "test", "server": "", "title": "Notifications work", "text": "The laptop can reach this PC.", "at": time.time()})
+
+
+def news_add(m):
+    line = json.dumps(m) + "\n"
+    old = NEWS.read_text(encoding="utf-8").splitlines(True) if NEWS.exists() else []
+    if len(old) >= 200:                              # the PC's "tail -F" follows a replaced file, too
+        write_atomic(NEWS, "".join(old[-40:]) + line)
+    else:
+        with open(NEWS, "a", encoding="utf-8") as f:
+            f.write(line)
+
+
+def notify_wanted():
+    return PUSH.exists() or PC.exists()
 
 
 def push_off():
@@ -1446,7 +1511,7 @@ def notify_running():
 
 def notify_start():
     """Start the watcher, now and at every laptop start, or remove it when notifications are off."""
-    on = PUSH.exists()
+    on = notify_wanted()
     src = BUNDLE.get("agent", "")
     same = PUSH_CODE.exists() and PUSH_CODE.read_text(encoding="utf-8") == src
     if on and src and not same:
@@ -1498,6 +1563,7 @@ class ServerNews:
 class PowerNews:
     def __init__(self):
         self.on_battery, self.since, self.told, self.low = None, 0, False, 101
+        self.back = False                            # the phone knows of running on battery, not yet of the charger
 
     def look(self, b, now, extra=""):
         if not b:
@@ -1506,9 +1572,13 @@ class PowerNews:
         if self.on_battery is None:
             self.on_battery, self.told, self.low = on, on, min([x for x in (30, 15) if b["level"] <= x], default=101) if on else 101
         elif on != self.on_battery:
+            self.back = self.told and not on
             self.on_battery, self.since, self.told, self.low = on, now, False, 101
         if not on:
-            return None
+            if not self.back or now - self.since < 10:   # it can wiggle while being plugged in
+                return None
+            self.back = False
+            return ("plugged", "The charger is plugged in", f"Battery at {b['level']}%{', charging' if b['state'] == 'charging' else ''}.")
         left = f", about {hours(b['left'])} left" if b["left"] else ""
         step = min([x for x in (30, 15) if b["level"] <= x], default=101)
         if step < self.low:
@@ -1538,7 +1608,7 @@ def notify_main():
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     mine, news, power, queue, wait = PUSH_CODE.stat().st_mtime_ns, {}, PowerNews(), [], 0
     seen, tick = {}, float(os.environ.get("MCPANEL_TICK", 5))
-    while PUSH.exists():
+    while notify_wanted():
         if PUSH_CODE.stat().st_mtime_ns != mine:     # a newer app put a newer copy here
             os.set_inheritable(lock.fileno(), False)
             os.execv(sys.executable, [sys.executable, str(PUSH_CODE), "notify"])
@@ -1569,8 +1639,16 @@ def notify_main():
             pass                                     # a server folder changed at this moment
         kinds = push_conf().get("kinds", {})
         for name, n in found:
-            if n and kinds.get(n[0], True):
-                queue.append({"kind": n[0], "server": name, "title": n[1], "text": n[2], "at": time.time()})
+            if not n:
+                continue
+            m = {"kind": n[0], "server": name, "title": n[1], "text": n[2], "at": time.time()}
+            if PC.exists():
+                try:
+                    news_add(m)                      # the PC has its own choice of kinds
+                except OSError:
+                    pass                             # a full disk must not stop the watcher
+            if kinds.get(n[0], True):
+                queue.append(m)
         queue = [m for m in queue if time.time() - m["at"] < 3600][-10:]
         if queue and now >= wait:
             try:
@@ -3241,7 +3319,7 @@ def settings_set(name, changes):
     props_write(server_dir(name), changes)
 
 
-def init(idle, start, agent=""):
+def init(idle, start, agent="", pc=False):
     BUNDLE.update(idle=idle, start=start, agent=agent)
     for p in (TMP, TRASH, MYFILES, BACKUPS):
         p.mkdir(parents=True, exist_ok=True)
@@ -3251,7 +3329,9 @@ def init(idle, start, agent=""):
             shutil.rmtree(p) if p.is_dir() else p.unlink()
     for p in HOME.glob("*/server.properties"):           # the sleep watcher also uses start.sh, at boot and on joins
         utf8_start(p.parent)
-    if PUSH.exists() and agent:
+    if pc:                                               # the PC's background program has connected
+        PC.touch()
+    if agent and (notify_wanted() or PUSH_CODE.exists()):
         notify_start()
     return {"home": str(HOME), "files": str(MYFILES), "tmp": str(TMP), "user": os.environ.get("USER", "")}
 
@@ -3266,7 +3346,7 @@ METHODS = {
     "saved_commands": lambda: conf_get().get("commands", []),
     "saved_commands_set": lambda commands: conf_set(commands=commands),
     "push_get": push_get, "push_setup": push_setup, "push_kinds": push_kinds, "push_device": push_device,
-    "push_test": push_test, "push_off": push_off,
+    "push_test": push_test, "push_off": push_off, "pc_notify": pc_notify, "pc_test": pc_test,
     "worlds": worlds, "world_reset": world_reset, "world_activate": world_activate, "world_delete": world_delete,
     "world_backup": world_backup, "world_restore": world_restore, "map_inspect": map_inspect, "map_import": map_import,
     "datapacks": datapacks, "datapack_toggle": datapack_toggle, "datapack_delete": datapack_delete,

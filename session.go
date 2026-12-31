@@ -178,8 +178,8 @@ func (e *UserError) retryable() bool {
 	return e.Code == "network" || e.Code == "ssh" || e.Code == "blocked"
 }
 
-// Connect opens the SSH connection. trust is the fingerprint the person has just accepted.
-func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, error) {
+// dial opens the SSH connection. trust is the fingerprint the person has just accepted.
+func dial(l Login, trust string) (*ssh.Client, error) {
 	if l.Password == "" { // a sign-in without one always fails, and counts towards a block
 		return nil, &UserError{"auth", "Type the password. A saved password is used only with the address, port and username it was saved for.", ""}
 	}
@@ -188,11 +188,14 @@ func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, err
 	readConf("known_hosts.json", &hosts)
 
 	var keyErr *UserError
+	step := "agreeing on encryption"
+	var said string                  // what the server wrote before the sign-in was over
+	approval := make(chan string, 1) // Tailscale SSH waits until this message's link is opened
 	cfg := &ssh.ClientConfig{
 		User:    l.User,
 		Timeout: 10 * time.Second,
 		Auth: []ssh.AuthMethod{
-			ssh.Password(l.Password),
+			ssh.PasswordCallback(func() (string, error) { step = "checking the password"; return l.Password, nil }),
 			ssh.KeyboardInteractive(func(_, _ string, q []string, echo []bool) ([]string, error) {
 				a := make([]string, len(q))
 				for i := range q {
@@ -203,7 +206,18 @@ func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, err
 				return a, nil
 			}),
 		},
+		BannerCallback: func(m string) error {
+			said += m
+			if strings.Contains(m, "https://login.tailscale.com/") {
+				select {
+				case approval <- strings.TrimSpace(m):
+				default:
+				}
+			}
+			return nil
+		},
 		HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error {
+			step = "asking how to sign in"
 			fp := fingerprint(k)
 			known, ok := hosts[addr]
 			if ok && known == fp {
@@ -235,18 +249,48 @@ func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, err
 		conn.Close()
 		return nil, ue
 	}
-	conn.SetDeadline(time.Now().Add(20 * time.Second))
-	c, chans, reqs, err := ssh.NewClientConn(greeted, addr, cfg)
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	var c ssh.Conn
+	var chans <-chan ssh.NewChannel
+	var reqs <-chan *ssh.Request
+	over := make(chan struct{})
+	go func() {
+		c, chans, reqs, err = ssh.NewClientConn(greeted, addr, cfg)
+		close(over)
+	}()
+	select {
+	case <-over:
+	case m := <-approval:
+		// The connection stays open meanwhile, or the approval would have nothing to approve.
+		conn.SetDeadline(time.Now().Add(5 * time.Minute))
+		go func() { <-over; conn.Close() }()
+		return nil, &UserError{"approval", "Tailscale SSH on the laptop answers the sign-in and waits for your approval in a browser. Open the link, approve, then connect again. It asks again after some hours. To stop that, change \"check\" to \"accept\" in the ssh part of your Tailscale access rules.", m}
+	}
 	if err != nil {
 		conn.Close()
 		if keyErr != nil {
 			return nil, keyErr
 		}
-		return nil, signInError(l.User, err)
+		ue := signInError(l.User, err)
+		ue.Detail += "\nStopped while " + step + "."
+		if said = strings.TrimSpace(said); said != "" {
+			ue.Detail += fmt.Sprintf("\nThe server said: %.600s", said)
+		}
+		return nil, ue
 	}
 	conn.SetDeadline(time.Time{})
+	return ssh.NewClient(c, chans, reqs), nil
+}
 
-	s := &Session{client: ssh.NewClient(c, chans, reqs), wait: map[int]chan reply{}, events: events, Done: make(chan struct{})}
+const runAgent = `exec env LANG=C.UTF-8 PYTHONUTF8=1 python3 -u -c 'import sys,base64;exec(compile(base64.b64decode(sys.stdin.readline()),"agent","exec"))'`
+
+// Connect opens a connection with the helper running at its other end.
+func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, error) {
+	c, err := dial(l, trust)
+	if err != nil {
+		return nil, err
+	}
+	s := &Session{client: c, wait: map[int]chan reply{}, events: events, Done: make(chan struct{})}
 	if err := s.startAgent(); err != nil {
 		s.Close()
 		return nil, err
@@ -270,7 +314,7 @@ func (s *Session) startAgent() error {
 	out, _ := a.StdoutPipe()
 	var errBuf tail
 	a.Stderr = &errBuf
-	if err := a.Start(`exec env LANG=C.UTF-8 PYTHONUTF8=1 python3 -u -c 'import sys,base64;exec(compile(base64.b64decode(sys.stdin.readline()),"agent","exec"))'`); err != nil {
+	if err := a.Start(runAgent); err != nil {
 		return err
 	}
 	fmt.Fprintln(s.stdin, base64.StdEncoding.EncodeToString(agentSrc))

@@ -234,7 +234,7 @@ func (a *App) routes() http.Handler {
 	mux.Handle("GET /", http.FileServer(http.FS(sub)))
 
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
-		out := map[string]any{"saved": loadSaved(), "canRemember": canProtect}
+		out := map[string]any{"saved": loadSaved(), "canRemember": canProtect, "canNotify": canNotify}
 		a.mu.Lock()
 		if a.sess != nil {
 			out["info"] = a.sess.Info
@@ -266,6 +266,7 @@ func (a *App) routes() http.Handler {
 			return
 		}
 		saveLogin(q.Login, q.Remember)
+		notifyLogin(q.Login)
 		reply200(w, map[string]any{"info": s.Info, "host": q.Host})
 	})
 
@@ -313,6 +314,7 @@ func (a *App) routes() http.Handler {
 
 	a.updateRoutes(mux)
 	a.iconRoutes(mux)
+	a.notifyRoutes(mux)
 	mux.HandleFunc("POST /api/upload", a.upload)
 	mux.HandleFunc("GET /api/download", a.download)
 	mux.HandleFunc("GET /api/map", a.serveMap)
@@ -554,7 +556,13 @@ func main() {
 	addr := flag.String("listen", "127.0.0.1:0", "address for the interface")
 	noWindow := flag.Bool("no-window", false, "print the address instead of opening a window")
 	takeover := flag.Bool("takeover", false, "used by an update: continue in the window of the old version")
+	background := flag.Bool("background", false, "only show notifications, without a window")
+	page := flag.String("page", "", "the page to open first, such as #/s/lobby")
 	flag.Parse()
+	if *background {
+		runNotifier()
+		return
+	}
 
 	a, ln, err := newApp(*addr)
 	if err != nil {
@@ -569,6 +577,7 @@ func main() {
 	if *noWindow || *takeover {
 		fmt.Println(u)
 	}
+	go ensureNotifier()
 	go removeOld()
 	if *noWindow {
 		<-a.quit
@@ -576,7 +585,7 @@ func main() {
 		return
 	}
 	closed, opened := make(chan bool, 1), false
-	open := func() { openWindow(u); closed <- true } // may also return at once, or never, depending on the browser
+	open := func() { openWindow(u + *page); closed <- true } // may also return at once, or never, depending on the browser
 	var late <-chan time.Time
 	if *takeover { // the old version's window comes here by itself
 		late = time.After(20 * time.Second)

@@ -33,6 +33,7 @@ jobs:
         run: |
           mkdir -p /tmp/w/src && ln -s "$PWD" /tmp/w/src/mcpanel && cd /tmp/w/src/mcpanel
           GO111MODULE=off GOPATH=/tmp/w:/usr/share/gocode CGO_ENABLED=0 go test .
+          GO111MODULE=off GOPATH=/tmp/w:/usr/share/gocode CGO_ENABLED=0 GOOS=windows go test -c -o out/notify.test.exe .
       - uses: actions/upload-artifact@v7
         with:
           name: builds
@@ -76,7 +77,7 @@ jobs:
           mkdir ../out
           ./gradlew -q assembleRelease -Plibs=../libs
           cp app/build/outputs/apk/release/app-release.apk ../out/ServerPanel.apk
-          "$(ls -d "$ANDROID_HOME"/build-tools/36.* | tail -1)/apksigner" verify --print-certs ../out/ServerPanel.apk
+          "$(ls -d "$ANDROID_HOME"/build-tools/36.* | tail -1)/apksigner" verify -v --print-certs ../out/ServerPanel.apk
           ls -l ../out
       - uses: actions/upload-artifact@v7
         with:
@@ -86,14 +87,14 @@ jobs:
         working-directory: android
         run: |
           for x in old:1.0.0 new:1.1.0; do
-            VERSION=${x#*:} ./gradlew -q assembleDebug -Plibs=../libs-${x%:*}
+            VERSION=${x#*:} ./gradlew -q assembleDebug -Pabis=x86_64 -Plibs=../libs-${x%:*}
             cp app/build/outputs/apk/debug/app-debug.apk ../${x%:*}.apk
           done
       - name: Start an emulated phone
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          T="$ANDROID_HOME/cmdline-tools/latest/bin" I="system-images;android-35;google_apis;x86_64"
+          T="$ANDROID_HOME/cmdline-tools/latest/bin" I="system-images;android-37.0;google_apis;x86_64"
           export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME" # both tools must look in the same place
           yes | "$T/sdkmanager" --install emulator "$I" >/dev/null
           echo no | "$T/avdmanager" create avd -n phone -k "$I" -d pixel_7 --force
@@ -107,6 +108,12 @@ jobs:
           trap 'tail -30 emulator.log' ERR
           timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
           npm install --no-save --silent playwright-core@1.56.1
+          adb shell getprop ro.product.cpu.abilist
+          adb install out/ServerPanel.apk # the very file that is published
+          adb shell am start -W -n app.serverpanel/.MainActivity; sleep 15
+          adb logcat -d | grep -E "ServerPanel|AndroidRuntime|FATAL|tombstone" | tail -30 || true
+          adb shell pidof app.serverpanel
+          adb uninstall app.serverpanel
           timeout 600 node tests/android_e2e.js old.apk new.apk shots
       - if: always()
         uses: actions/upload-artifact@v7
@@ -126,6 +133,13 @@ jobs:
           name: builds
           path: out
       - run: python tests/update_e2e.py out/old.exe out/new.exe
+      - name: Notifications
+        run: |
+          $env:PANEL_EXE = "$PWD\out\ServerPanel.exe"; $env:PANEL_SHOT = "$PWD\toast.png"
+          out\notify.test.exe "-test.run=Notif" "-test.v"
+          $code = $LASTEXITCODE
+          if (Test-Path toast.png) { "IMG:" + [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\toast.png")) }
+          exit $code
 
   release:
     needs: [build, update-test, android]

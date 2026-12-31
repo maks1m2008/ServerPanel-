@@ -291,10 +291,38 @@ public class MainActivity extends Activity {
             registered("error", "The Firebase files don't work. Choose new ones.", "code", "");
             return;
         }
+        askGoogle(1);
+    }
+
+    /** Google's service is often busy or out of reach for a moment, so this asks three times. */
+    private void askGoogle(int attempt) {
         FirebaseMessaging.getInstance().getToken().addOnCompleteListener(t -> {
-            if (t.isSuccessful()) registered("token", t.getResult(), "name", Build.MODEL, "old", Push.prefs(this).getString("token", ""));
-            else registered("error", "Google's push service gave no address: " + (t.getException() == null ? "" : t.getException().getMessage()), "code", "");
+            if (t.isSuccessful()) {
+                registered("token", t.getResult(), "name", Build.MODEL, "old", Push.prefs(this).getString("token", ""));
+                return;
+            }
+            Log.w("ServerPanel", "No address from Google", t.getException());
+            String why = reason(t.getException());
+            boolean away = why.contains("SERVICE_NOT_AVAILABLE") || why.contains("INTERNAL_SERVER_ERROR") || why.contains("InternalServerError");
+            if (away && attempt < 3) web.postDelayed(() -> askGoogle(attempt + 1), attempt * 3000L);
+            else registered("error", !away ? "Google refused to register this phone: " + why
+                    : online() ? "Google's push service does not answer. Try again in a few minutes. (" + why + ")"
+                    : "This phone has no internet right now, so Google can't register it. If websites open only with Tailscale off, look for an exit node in the Tailscale app. (" + why + ")", "code", "");
         });
+    }
+
+    /** Firebase wraps the real reason in several others. */
+    private static String reason(Throwable e) {
+        String why = "";
+        for (int i = 0; e != null && i < 10; i++, e = e.getCause()) if (e.getMessage() != null) why = e.getMessage();
+        return why;
+    }
+
+    /** Whether Android itself reached the internet over the current connection, which can be a VPN. */
+    private boolean online() {
+        ConnectivityManager m = getSystemService(ConnectivityManager.class);
+        NetworkCapabilities c = m.getNetworkCapabilities(m.getActiveNetwork());
+        return c != null && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
     }
 
     /** What the page can ask for. These run outside the main thread. */

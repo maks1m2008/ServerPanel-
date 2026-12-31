@@ -10,6 +10,10 @@ For Android 8 or newer, open `ServerPanel.apk` from the same page on the phone. 
 
 The Linux machine needs an SSH server that accepts passwords, `python3` and `screen`.
 
+## Notifications on Windows
+
+Turn them on on the app's Notifications page. They also come when the app is closed: `ServerPanel.exe -background` then starts with Windows, keeps one SSH connection open and has an icon beside the clock, where you can also turn it off.
+
 ## Notifications on Android
 
 They go through Google's push service, from the Linux machine straight to the phone. For that you make a free Firebase project once: the app's Laptop page, Notifications, lists the steps. The key stays on the Linux machine, and Google sees only encrypted text.

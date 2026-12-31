@@ -5,6 +5,7 @@ T = Path(tempfile.mkdtemp()); os.environ["MCPANEL_POWER"] = str(T)
 G = {"__name__": "agent"}
 sys.stdin = open(os.devnull)          # the helper's main loop ends at once
 exec((Path(__file__).parent.parent / "remote/agent.py").read_text(), G)
+LOG = T.with_name(T.name + ".json"); G["BAT_LOG"] = LOG
 n = [0, 0]
 
 
@@ -17,8 +18,12 @@ def put(dev, **f):
     for k, v in f.items(): (T / dev / k).write_text(f"{v}\n")
 
 
+def again(): G["bat_state"], G["bat_settled"] = None, 0; G["bat_seen"].clear()      # the app connects anew
+
+
 def fresh():
     for x in T.iterdir(): shutil.rmtree(x)
+    LOG.unlink(missing_ok=True)
     G["bat_state"], G["bat_settled"] = None, 0; G["bat_seen"].clear()
 
 
@@ -38,10 +43,18 @@ put("BAT0", capacity=100, status="Full"); r = B(600); ok(r["state"] == "full", "
 fresh(); put("BAT0", type="Battery", capacity=50, status="Discharging", charge_now=2_000_000, charge_full=4_000_000, current_now=-1_000_000, voltage_min_design=11_000_000)
 r = B(0); ok(near(r["left"], 7200) and near(r["watts"], 11), "charge in Ah, negative current", r)
 fresh(); put("BAT0", type="Battery", capacity=50, status="Discharging"); r = B(0); ok(r["left"] is None, "percent only: no time yet", r)
-put("BAT0", capacity=48); r = B(600); ok(near(r["left"], 14400) and r["watts"] is None, "percent only: from the drop", r)
+put("BAT0", capacity=49); B(100); put("BAT0", capacity=48); r = B(400); ok(near(r["left"], 14400) and r["watts"] is None, "percent only: from the drop", r)
+again(); r = B(500); ok(near(r["left"], 14400), "a new connection knows it at once", r)
+put("BAT0", status="Charging"); B(600); r = B(630); ok(r["left"] is None, "charging speed is measured on its own", r)
+put("BAT0", status="Discharging"); B(700); r = B(9000); ok(near(r["left"], 14400), "later, the last speed is used until measured again", r)
+fresh(); put("BAT0", type="Battery", capacity=50, status="Discharging", energy_now=20_000_000, energy_full=40_000_000, power_now=0)
+for k in range(9): put("BAT0", energy_now=20_000_000 - k * 100_000); again(); r = B(k * 30)
+ok(near(r["watts"], 12) and near(r["left"], 5760), "no watts reported, reconnecting all the time", r)
+put("AC", type="Mains", online=1); r = B(260); ok(r["state"] == "discharging" and r["plugged"], "plugged in but draining", r)
+LOG.unlink(); again(); r = B(300); ok(r["state"] == "idle", "says discharging, but the charger holds the charge", r)
 fresh(); put("BAT0", type="Battery", capacity=20, status="Unknown", energy_now=4_000_000, energy_full=20_000_000, power_now=0)
 put("BAT1", type="Battery", capacity=100, status="Discharging", energy_now=20_000_000, energy_full=20_000_000, power_now=12_000_000)
 put("mouse", type="Battery", scope="Device", capacity=3, status="Discharging")
 r = B(0); ok(r["level"] == 60 and near(r["left"], 7200), "two batteries, mouse ignored", r)
 fresh(); put("BAT0", type="Battery", capacity="x", status="Discharging"); ok(B(0) is None, "unreadable battery")
-shutil.rmtree(T); print(n); sys.exit(n[1] > 0)
+shutil.rmtree(T); LOG.unlink(missing_ok=True); print(n); sys.exit(n[1] > 0)

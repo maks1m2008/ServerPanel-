@@ -2,6 +2,15 @@
 
 The top section is shown in the app when it offers an update.
 
+## 1.5.1
+
+- Notifications on the PC, also when the app is closed: a server paused, went to sleep or woke up, the laptop's battery is low, its charger was unplugged or plugged in. Turn them on once on the new Notifications page
+- When Tailscale SSH on the laptop waits for your approval, the app shows its link. Before, the sign-in stopped with "did not finish it in time"
+- The phone app can tell you when the charger is plugged in again. That also clears the battery warnings
+- When Google does not register the phone for notifications, the app tries again by itself and then says the real reason
+- When a sign-in fails, Details says where it stopped and what the laptop said
+- The battery's time left also works on laptops that do not say how much power they use. The app measures how fast the charge drops and remembers it
+
 ## 1.5.0
 
 - Server Panel for Android: the same servers, players, chat, console, plugins, files and terminal, laid out for a phone
