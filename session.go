@@ -178,8 +178,8 @@ func (e *UserError) retryable() bool {
 	return e.Code == "network" || e.Code == "ssh" || e.Code == "blocked"
 }
 
-// Connect opens the SSH connection. trust is the fingerprint the person has just accepted.
-func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, error) {
+// dial opens the SSH connection. trust is the fingerprint the person has just accepted.
+func dial(l Login, trust string) (*ssh.Client, error) {
 	if l.Password == "" { // a sign-in without one always fails, and counts towards a block
 		return nil, &UserError{"auth", "Type the password. A saved password is used only with the address, port and username it was saved for.", ""}
 	}
@@ -279,8 +279,18 @@ func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, err
 		return nil, ue
 	}
 	conn.SetDeadline(time.Time{})
+	return ssh.NewClient(c, chans, reqs), nil
+}
 
-	s := &Session{client: ssh.NewClient(c, chans, reqs), wait: map[int]chan reply{}, events: events, Done: make(chan struct{})}
+const runAgent = `exec env LANG=C.UTF-8 PYTHONUTF8=1 python3 -u -c 'import sys,base64;exec(compile(base64.b64decode(sys.stdin.readline()),"agent","exec"))'`
+
+// Connect opens a connection with the helper running at its other end.
+func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, error) {
+	c, err := dial(l, trust)
+	if err != nil {
+		return nil, err
+	}
+	s := &Session{client: c, wait: map[int]chan reply{}, events: events, Done: make(chan struct{})}
 	if err := s.startAgent(); err != nil {
 		s.Close()
 		return nil, err
@@ -304,7 +314,7 @@ func (s *Session) startAgent() error {
 	out, _ := a.StdoutPipe()
 	var errBuf tail
 	a.Stderr = &errBuf
-	if err := a.Start(`exec env LANG=C.UTF-8 PYTHONUTF8=1 python3 -u -c 'import sys,base64;exec(compile(base64.b64decode(sys.stdin.readline()),"agent","exec"))'`); err != nil {
+	if err := a.Start(runAgent); err != nil {
 		return err
 	}
 	fmt.Fprintln(s.stdin, base64.StdEncoding.EncodeToString(agentSrc))

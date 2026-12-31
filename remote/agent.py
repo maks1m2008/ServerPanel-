@@ -1243,11 +1243,13 @@ def status():
             "home": str(HOME)}
 
 
-# ---------------------------------------------------------------- notifications on the phone
+# ---------------------------------------------------------------- notifications on the phone and the PC
 # A copy of this file stays on the laptop and runs as "agent.py notify". It watches the servers without ever
 # connecting to them, and sends through Google's Firebase, which can wake a sleeping phone. The text is
 # encrypted with a key that only the laptop and the phone have.
+# The PC needs no Google: it keeps a connection open and reads the news file as it grows (notify.go).
 PUSH, PUSH_CODE, PUSH_LOCK = DATA / "push.json", DATA / "agent.py", DATA / "notify.lock"
+PC, NEWS = DATA / "pc-notify", DATA / "news.jsonl"
 KINDS = ("paused", "sleep", "woke", "battery", "charger")
 FCM = os.environ.get("MCPANEL_FCM", "https://fcm.googleapis.com")
 FCM_TOKEN = os.environ.get("MCPANEL_FCM_TOKEN", "https://oauth2.googleapis.com/token")
@@ -1426,6 +1428,30 @@ def push_test():
         raise Err("No phone is registered yet. Open Notifications on the phone, it says there what is missing")
 
 
+def pc_notify(on):
+    """The PC wants the news, or no longer."""
+    PC.touch() if on else PC.unlink(missing_ok=True)
+    notify_start()
+
+
+def pc_test():
+    news_add({"kind": "test", "server": "", "title": "Notifications work", "text": "The laptop can reach this PC.", "at": time.time()})
+
+
+def news_add(m):
+    line = json.dumps(m) + "\n"
+    old = NEWS.read_text(encoding="utf-8").splitlines(True) if NEWS.exists() else []
+    if len(old) >= 200:                              # the PC's "tail -F" follows a replaced file, too
+        write_atomic(NEWS, "".join(old[-40:]) + line)
+    else:
+        with open(NEWS, "a", encoding="utf-8") as f:
+            f.write(line)
+
+
+def notify_wanted():
+    return PUSH.exists() or PC.exists()
+
+
 def push_off():
     with push_lock:
         PUSH.unlink(missing_ok=True)
@@ -1446,7 +1472,7 @@ def notify_running():
 
 def notify_start():
     """Start the watcher, now and at every laptop start, or remove it when notifications are off."""
-    on = PUSH.exists()
+    on = notify_wanted()
     src = BUNDLE.get("agent", "")
     same = PUSH_CODE.exists() and PUSH_CODE.read_text(encoding="utf-8") == src
     if on and src and not same:
@@ -1538,7 +1564,7 @@ def notify_main():
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     mine, news, power, queue, wait = PUSH_CODE.stat().st_mtime_ns, {}, PowerNews(), [], 0
     seen, tick = {}, float(os.environ.get("MCPANEL_TICK", 5))
-    while PUSH.exists():
+    while notify_wanted():
         if PUSH_CODE.stat().st_mtime_ns != mine:     # a newer app put a newer copy here
             os.set_inheritable(lock.fileno(), False)
             os.execv(sys.executable, [sys.executable, str(PUSH_CODE), "notify"])
@@ -1569,8 +1595,16 @@ def notify_main():
             pass                                     # a server folder changed at this moment
         kinds = push_conf().get("kinds", {})
         for name, n in found:
-            if n and kinds.get(n[0], True):
-                queue.append({"kind": n[0], "server": name, "title": n[1], "text": n[2], "at": time.time()})
+            if not n:
+                continue
+            m = {"kind": n[0], "server": name, "title": n[1], "text": n[2], "at": time.time()}
+            if PC.exists():
+                try:
+                    news_add(m)                      # the PC has its own choice of kinds
+                except OSError:
+                    pass                             # a full disk must not stop the watcher
+            if kinds.get(n[0], True):
+                queue.append(m)
         queue = [m for m in queue if time.time() - m["at"] < 3600][-10:]
         if queue and now >= wait:
             try:
@@ -3241,7 +3275,7 @@ def settings_set(name, changes):
     props_write(server_dir(name), changes)
 
 
-def init(idle, start, agent=""):
+def init(idle, start, agent="", pc=False):
     BUNDLE.update(idle=idle, start=start, agent=agent)
     for p in (TMP, TRASH, MYFILES, BACKUPS):
         p.mkdir(parents=True, exist_ok=True)
@@ -3251,7 +3285,9 @@ def init(idle, start, agent=""):
             shutil.rmtree(p) if p.is_dir() else p.unlink()
     for p in HOME.glob("*/server.properties"):           # the sleep watcher also uses start.sh, at boot and on joins
         utf8_start(p.parent)
-    if PUSH.exists() and agent:
+    if pc:                                               # the PC's background program has connected
+        PC.touch()
+    if agent and (notify_wanted() or PUSH_CODE.exists()):
         notify_start()
     return {"home": str(HOME), "files": str(MYFILES), "tmp": str(TMP), "user": os.environ.get("USER", "")}
 
@@ -3266,7 +3302,7 @@ METHODS = {
     "saved_commands": lambda: conf_get().get("commands", []),
     "saved_commands_set": lambda commands: conf_set(commands=commands),
     "push_get": push_get, "push_setup": push_setup, "push_kinds": push_kinds, "push_device": push_device,
-    "push_test": push_test, "push_off": push_off,
+    "push_test": push_test, "push_off": push_off, "pc_notify": pc_notify, "pc_test": pc_test,
     "worlds": worlds, "world_reset": world_reset, "world_activate": world_activate, "world_delete": world_delete,
     "world_backup": world_backup, "world_restore": world_restore, "map_inspect": map_inspect, "map_import": map_import,
     "datapacks": datapacks, "datapack_toggle": datapack_toggle, "datapack_delete": datapack_delete,

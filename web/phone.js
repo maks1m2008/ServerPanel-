@@ -16,6 +16,9 @@ const glyph = (name, size = 22) => { const s = document.createElement("span"); s
 /** The buttons of a list row: as they are on a PC, behind one button on a phone. */
 const more = (title, ...buttons) => { const b = buttons.flat().filter(Boolean); return !PHONE || !b.length ? b : h("button.flat.dots", { type: "button", "aria-label": "More for " + title, onclick: () => Phone.sheet(title, b) }, glyph("more")); };
 
+/** What can be worth a notification, on the phone and on the PC. */
+const KINDS = [["Servers", [["paused", "Paused", "Nobody was online for a minute"], ["sleep", "Went to sleep", "Nobody came back, so it shut down"], ["woke", "Woke up", "Someone joined a paused or sleeping server"]]], ["Laptop", [["battery", "Battery low", "At 30%, and again at 15%"], ["charger", "Charger unplugged", "The laptop started running on battery"]]]];
+
 const Phone = {
   nav: [["servers", "Servers"], ["files", "Storage"], ["terminal", "Terminal"], ["laptop", "Laptop"]],
   /** Native calls that are missing in a browser do nothing. */
@@ -118,7 +121,6 @@ const Phone = {
   },
   notifications() {
     const m = $("main"), box = h("div.page", {}); m.append(h("header.bar", {}, Phone.bar("Notifications", "They arrive with the app closed too", "#/laptop")), box);
-    const KINDS = [["Servers", [["paused", "Paused", "Nobody was online for a minute"], ["sleep", "Went to sleep", "Nobody came back, so it shut down"], ["woke", "Woke up", "Someone joined a paused or sleeping server"]]], ["Laptop", [["battery", "Battery low", "At 30%, and again at 15%"], ["charger", "Charger unplugged", "The laptop started running on battery"]]]];
     const setup = act(async () => {
       const f = await pick("", true); if (!f.length) return;
       const paths = []; for (const x of f.slice(0, 4)) paths.push(await upload(x));

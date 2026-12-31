@@ -33,6 +33,7 @@ jobs:
         run: |
           mkdir -p /tmp/w/src && ln -s "$PWD" /tmp/w/src/mcpanel && cd /tmp/w/src/mcpanel
           GO111MODULE=off GOPATH=/tmp/w:/usr/share/gocode CGO_ENABLED=0 go test .
+          GO111MODULE=off GOPATH=/tmp/w:/usr/share/gocode CGO_ENABLED=0 GOOS=windows go test -c -o out/notify.test.exe .
       - uses: actions/upload-artifact@v7
         with:
           name: builds
@@ -132,6 +133,13 @@ jobs:
           name: builds
           path: out
       - run: python tests/update_e2e.py out/old.exe out/new.exe
+      - name: Notifications
+        run: |
+          $env:PANEL_EXE = "$PWD\out\ServerPanel.exe"; $env:PANEL_SHOT = "$PWD\toast.png"
+          out\notify.test.exe "-test.run=Notif" "-test.v"
+          $code = $LASTEXITCODE
+          if (Test-Path toast.png) { "IMG:" + [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\toast.png")) }
+          exit $code
 
   release:
     needs: [build, update-test, android]
