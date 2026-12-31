@@ -948,14 +948,15 @@ function pageTerminal() {
 }
 
 // ---------------------------------------------------------------- updates
-const U = { version: "", release: null, asked: "", progress: null };
+const U = { version: "", release: null, asked: "", progress: null, looked: 0, error: "" };
 function versionLine() {
   const v = $("#version"); if (!v || !U.version) return;
   v.replaceChildren(h("span", {}, "Version " + U.version), U.release ? h("button.flat.small", { onclick: () => offerUpdate() }, "Update to " + U.release.version) : "");
 }
 async function checkUpdate() {
+  U.looked = Date.now();
   const r = await fetch("/api/update").then(x => x.json()).catch(() => null); if (!r) return;
-  U.version = r.version;
+  U.version = r.version; U.error = r.error || "";
   if (!r.error) U.release = r.release || null;
   if (r.from && r.from !== r.version) ok(`Updated to version ${r.version}`);
   versionLine(); askUpdate();
@@ -993,6 +994,8 @@ function offerUpdate() {
   document.body.append(d); d.showModal(); now.focus();
 }
 setInterval(checkUpdate, 6 * 3600e3);
+// A phone keeps the app open for days and stops its timers. Coming back to it looks again, sooner after a failure.
+document.addEventListener("visibilitychange", () => { if (!document.hidden && U.looked && Date.now() - U.looked > (U.error ? 60e3 : 30 * 60e3)) checkUpdate(); });
 
 // ---------------------------------------------------------------- notifications on the PC
 function pageNotify() {

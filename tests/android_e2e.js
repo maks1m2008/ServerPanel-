@@ -94,7 +94,7 @@ const part = async (name, f) => { console.log('-- ' + name); try { await f(); } 
   });
   await part('update', async () => {
   sh('settings put system user_rotation 0'); await launch(); await servers(); const version = () => sh('dumpsys package ' + PKG).match(/versionName=(\S+)/)[1]; ok(version() === '1.0.0', 'version 1.0.0 is installed');
-  sh(`appops set ${PKG} REQUEST_INSTALL_PACKAGES allow`); published = true; await ev(() => checkUpdate()); await until('the update is offered', () => ev(() => U.release?.version === '1.1.0'), 40);
+  sh(`appops set ${PKG} REQUEST_INSTALL_PACKAGES allow`); published = true; await ev(() => { U.looked = 1; }); sh('input keyevent 3'); await sleep(1500); await launch(); await until('coming back to the app offers the update', () => ev(() => U.release?.version === '1.1.0'), 40);
   await ev(() => { if (!document.querySelector('dialog[open]')) offerUpdate(); }); await shot('12-update'); await page.click('dialog[open] button.go'); await sleep(3000); await shot('13-confirm'); await tap('Update', 'Install');
   await until('Android installed it', () => version() === '1.1.0', 60); await sleep(1500); await launch(); ok(await servers(), 'signed in again after the update, without typing'); await ev(() => go('laptop')); await sleep(1000); await shot('14-laptop');
   ok(await ev(() => U.version === '1.1.0'), 'the new version runs');

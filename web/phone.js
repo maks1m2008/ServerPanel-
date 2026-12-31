@@ -105,7 +105,7 @@ const Phone = {
         ...[b && h("section.battery", {}, h("p", {}, h("b.num.load" + low, {}, b.level + "%"), " Battery"), h("h2", {}, first), rest.length > 0 && h("p.soft", {}, "Using " + rest[0])),
           h("section.meters", {}, y.cpu != null && meter("CPU", y.cpu, heat(y.cpu, .6, .85), ""), meter("RAM", y.mem, heat(y.mem, .75, .9), `${gb(y.mem * y.memTotal)} of ${gb(y.memTotal)} GB`), meter("Disk", y.disk, heat(y.disk, .75, .9), `${size(y.diskFree)} free`)),
           h("section.list", {}, y.temp && line("Temperature", h("b.load" + heat(y.temp, 70, 85), {}, `${Math.round(y.temp)} °C`)), line("On for", h("span", {}, dur(y.uptime))), Phone.row(null, "Notifications", "", "#/notifications"),
-            line("App version", U.release ? h("button.go", { onclick: () => offerUpdate() }, "Update to " + U.release.version) : h("span", {}, U.version || "Not released"))),
+            line("App version", U.release ? h("button.go", { onclick: () => offerUpdate() }, "Update to " + U.release.version) : h("span.row", {}, h("span.small.soft", { id: "looked" }, U.error && "Check failed"), U.version || "Not released", U.version && h("button.small", { onclick: act(async () => { await checkUpdate(); const l = $("#looked"); if (l) l.textContent = U.error && "Check failed"; if (U.error) throw new Fail("Can't reach GitHub to look for updates. Check that the phone has internet, also with Tailscale on."); if (!U.release) ok("This is the newest version"); }) }, "Check")))),
           h("button.wide", { onclick: act(async () => { await post("/api/disconnect"); S.info = null; login(null, true); }) }, "Disconnect")].filter(Boolean));
     } };
   },
