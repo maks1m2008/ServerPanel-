@@ -37,6 +37,7 @@ const part = async (name, f) => { console.log('-- ' + name); try { await f(); } 
 (async () => {
   try { adb('root'); } catch (e) { /* the connection closes while it restarts as root */ } await sleep(4000); adb('wait-for-device'); if (!sh('id').includes('uid=0')) throw new Error('not root');
   sh('settings put global hidden_api_policy 1; cmd uimode night yes');
+  await until('the phone has a network', () => /1 received/.test(sh('ping -c 1 -W 2 10.0.2.2')), 90);
   adb('install', '-r', old); await launch();
 
   await part('sign in', async () => {
@@ -44,7 +45,7 @@ const part = async (name, f) => { console.log('-- ' + name); try { await f(); } 
   ok(await ev(() => document.documentElement.classList.contains('phone') && parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top')) > 10), 'phone layout, room for the status bar'); ok(await ev(() => matchMedia('(prefers-color-scheme:dark)').matches), 'dark like the phone');
   ok(await ev(() => App.tailscale()) === 'none', 'notices that Tailscale is missing'); await shot('01-sign-in');
   for (const [k, v] of Object.entries(LOGIN)) await page.fill(`[name=${k}]`, v);
-  await ev(() => document.querySelector('.gate label.c input').checked = true); await page.click('.gate button.go'); await page.click('text=Trust and connect');
+  await ev(() => document.querySelector('.gate label.c input').checked = true); await page.click('.gate button.go'); await page.click('text=Trust and connect').catch(async e => { throw new Error('no question about the key, the app says: ' + await ev(() => document.querySelector('.gate form')?.innerText), { cause: e }); });
   ok(await servers(), 'signed in, servers listed'); await shot('02-servers');
   });
   await part('back button, coming back', async () => {
