@@ -1423,7 +1423,7 @@ def push_test():
     except OSError as e:
         raise Err(f"The laptop could not reach Google: {e}")
     if not n:
-        raise Err("No phone is registered yet. Allow notifications on the phone and try again")
+        raise Err("No phone is registered yet. Open Notifications on the phone, it says there what is missing")
 
 
 def push_off():

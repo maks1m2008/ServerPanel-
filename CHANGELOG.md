@@ -5,6 +5,7 @@ The top section is shown in the app when it offers an update.
 ## 1.5.1
 
 - When Tailscale SSH on the laptop waits for your approval, the app shows its link. Before, the sign-in stopped with "did not finish it in time"
+- When Google does not register the phone for notifications, the app tries again by itself and then says the real reason
 - When a sign-in fails, Details says where it stopped and what the laptop said
 
 ## 1.5.0

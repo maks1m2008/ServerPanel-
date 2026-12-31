@@ -70,7 +70,8 @@ const part = async (name, f) => { console.log('-- ' + name); try { await f(); } 
     const f = (n, x) => upload(new File([JSON.stringify(x)], n)), paths = [await f('a.json', { type: 'service_account', project_id: 'demo', client_email: 'x@demo.example', private_key: key }), await f('google-services.json', { project_info: { project_id: 'demo', project_number: '123' }, client: [{ client_info: { mobilesdk_app_id: '1:123:android:abc', android_client_info: { package_name: 'app.serverpanel' } }, api_key: [{ current_key: 'AIzaSyA-1234567890123456789012345678901' }] }] })];
     await call('push_setup', { paths }); const c = await call('push_get'); App.push(JSON.stringify(c.app), c.key, false); await call('push_device', { token: 'emulated', name: 'Phone' });
   }, key);
-  await ev(() => go('notifications')); await sleep(2500); await shot('07-notifications'); await ev(() => call('push_test'));
+  await ev(() => go('notifications'));
+  const why = await until('says why Google refuses the made-up files', async () => { const t = await ev(() => document.querySelector('.note.row p')?.innerText); return t && !t.includes('FCM Registration failed') && t; }, 90); console.log('it says:', why); await shot('07-notifications'); await ev(() => call('push_test'));
   await until('the laptop sends a test', () => pushed.length === 1); await sleep(1000);
   sh('input keyevent 3'); await sleep(1500); await until('the app is not running', () => { sh('am kill ' + PKG); return !sh(`pidof ${PKG}; true`).trim(); });
   deliver(pushed[0]); await until('a notification arrives with the app closed', () => shown().includes('Notifications work'));
