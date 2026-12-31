@@ -228,7 +228,7 @@ function sidebar() {
   const line = (t, v, c) => [h("dt", {}, t), h("dd", {}, h("span.bar" + c, {}, h("i", { style: `width:${Math.round(v * 100)}%` }))), h("dd.num.load" + c, {}, Math.round(v * 100) + "%")];
   const low = b && (b.state === "charging" || b.level > 30 ? ".fine" : b.level > 15 ? ".warm" : ".hot");
   m.replaceChildren(h("b", {}, y.host), h("dl", {}, y.cpu != null && line("CPU", y.cpu, heat(y.cpu, .6, .85)), line("RAM", y.mem, heat(y.mem, .75, .9)), line("Disk", y.disk, heat(y.disk, .75, .9)), b && line("Battery", b.level / 100, low)),
-    b && h("p.small.power", {}, batterySays(b)),
+    b ? h("p.small.power", {}, batterySays(b)) : "",
     h("p.small.soft", {}, [y.temp && [h("span.load" + heat(y.temp, 70, 85), {}, `${Math.round(y.temp)} °C`), ", "], "on for ", dur(y.uptime)]),
     h("button.flat.small", { style: "margin:6px 0 0 -10px", onclick: act(async () => { await post("/api/disconnect"); S.info = null; login(); }) }, "Disconnect"));
 }
