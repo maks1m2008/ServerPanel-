@@ -1624,13 +1624,16 @@ def plugin_info(p):
             f = next(x for x in ("paper-plugin.yml", "plugin.yml") if x in names)
             txt = z.read(f).decode("utf-8", "replace")
         g = lambda k: (re.search(rf"^{k}:\s*[\"']?(.*?)[\"']?\s*$", txt, re.M) or [None, ""])[1]
-        return {"title": g("name"), "version": g("version"), "info": g("description").strip("\"'>|- ")}
+        return {"title": g("name"), "version": g("version"), "info": g("description").strip("\"'>|- "), "main": g("main")}
     except (OSError, StopIteration, zipfile.BadZipFile, KeyError):
         return None
 
 
 def plugins(name):
-    d = server_dir(name)
+    return plugin_list(server_dir(name))
+
+
+def plugin_list(d):
     res = []
     for folder in (d / "plugins", d / "disabled-plugins"):
         if folder.is_dir():
@@ -1639,7 +1642,7 @@ def plugins(name):
                     i = plugin_info(p)
                     res.append({"file": p.name, "enabled": folder.name == "plugins" and p.suffix == ".jar",
                                 "folder": folder.name, "broken": i is None, "size": p.stat().st_size,
-                                **(i or {"title": p.name, "version": "", "info": ""})})
+                                **(i or {"title": p.name, "version": "", "info": "", "main": ""})})
     return sorted(res, key=lambda x: x["title"].lower())
 
 
@@ -1701,17 +1704,17 @@ def site_url(source, url):
     return url
 
 
-def site_open(source, url):
+def site_open(source, url, body=None):
     class Redirects(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return super().redirect_request(req, fp, code, msg, headers, site_url(source, newurl))
-    head = {"User-Agent": UA}
+    head = {"User-Agent": UA, **({"Content-Type": "application/json"} if body else {})}
     if source == "curseforge":
         head["x-api-key"] = conf_get().get("curseforge_key", "")
     label = SITES[source][0]
     try:
         return urllib.request.build_opener(Redirects).open(
-            urllib.request.Request(site_url(source, url), headers=head), timeout=20)
+            urllib.request.Request(site_url(source, url), headers=head, data=body), timeout=20)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             raise FileNotFoundError(url)
@@ -1722,11 +1725,11 @@ def site_open(source, url):
         raise Err(f"{label} can't be reached: {getattr(e, 'reason', e)}")
 
 
-def site_json(source, path, **params):
+def site_json(source, path, body=None, **params):
     base = f"{STANDIN}/{source}" if STANDIN else SITES[source][1]
-    q = "?" + urllib.parse.urlencode(params) if params else ""
+    q = "?" + urllib.parse.urlencode(params, doseq=True) if params else ""
     try:
-        with site_open(source, base + path + q) as r:
+        with site_open(source, base + path + q, body and json.dumps(body).encode()) as r:
             return json.loads(r.read(20_000_000))
     except FileNotFoundError:
         return None
@@ -1895,9 +1898,10 @@ def addon_search(name, kind, query):
 
 # Each of these returns the builds for this server, best first:
 # {"version", "files": [(url, name, hash algorithm, hash)], "needs": [ids on the same site]}
+# Modrinth and Hangar also take a list of versions, and add "for": the versions the build was made for.
 def builds_modrinth(id, kind, ver):
     loaders = LOADERS if kind == "plugin" else ["datapack"]
-    vs = site_json("modrinth", f"/project/{seg(id)}/version", loaders=json.dumps(loaders), game_versions=json.dumps([ver])) or []
+    vs = site_json("modrinth", f"/project/{seg(id)}/version", loaders=json.dumps(loaders), game_versions=json.dumps([ver] if isinstance(ver, str) else ver)) or []
     order = {"release": 0, "beta": 1}
     vs.sort(key=lambda v: v["date_published"], reverse=True)
     vs.sort(key=lambda v: order.get(v["version_type"], 2))
@@ -1917,7 +1921,8 @@ def builds_modrinth(id, kind, ver):
         fs.sort(key=lambda f: not f.get("primary"))
         if fs:
             out.append({"version": v["version_number"], "files": [(f["url"], f["filename"], "sha512", f["hashes"]["sha512"]) for f in fs],
-                        "needs": [x["project_id"] for x in v.get("dependencies") or [] if x["dependency_type"] == "required" and x.get("project_id")]})
+                        "needs": [x["project_id"] for x in v.get("dependencies") or [] if x["dependency_type"] == "required" and x.get("project_id")],
+                        "for": v.get("game_versions") or []})
     return out
 
 
@@ -1941,7 +1946,8 @@ def builds_hangar(id, kind, ver):
             continue
         i = f["fileInfo"]
         out.append({"version": v["name"], "files": [(f["downloadUrl"], i["name"], "sha256", i["sha256Hash"])],
-                    "needs": [x["projectId"] for x in (v.get("pluginDependencies") or {}).get("PAPER") or [] if x.get("required") and x.get("projectId")]})
+                    "needs": [x["projectId"] for x in (v.get("pluginDependencies") or {}).get("PAPER") or [] if x.get("required") and x.get("projectId")],
+                    "for": (v.get("platformDependencies") or {}).get("PAPER") or []})
     if away and not out:
         raise Err("Its files are kept on another website. Open its page to download it")
     return out
@@ -2059,13 +2065,14 @@ def addon_remember(d, file, rec, gone=()):
         mine = c.setdefault("addons", {}).setdefault(d.name, {})
         for x in gone:
             mine.pop(x, None)
-        mine[file] = rec
+        if rec:
+            mine[file] = rec
         write_atomic(CONF, json.dumps(c, indent=1))
 
 
-def fetch_build(d, kind, source, id, ver, j):
+def fetch_build(d, kind, source, id, ver, j, builds=None):
     """Download the newest build that this server can run: (temporary file, file name, build, depends on)."""
-    builds = BUILDS[source](id, kind, ver)
+    builds = builds or BUILDS[source](id, kind, ver)
     if not builds:
         raise Err(f"{SITES[source][0]} has no version of it for {'Paper' if kind == 'plugin' else 'Minecraft'} {ver}")
     def attempt(b):
@@ -2108,46 +2115,66 @@ def fetch_build(d, kind, source, id, ver, j):
     raise Err(f"No version of it works on {d.name}: {why}")
 
 
-def put_plugin(d, source, id, ver, j, notes, seen, extra=False):
-    """Returns the plugin's name. Notes collects what the person should know."""
+def put_plugin(d, source, id, ver, j, notes, seen, extra=False, builds=None, like=None, later=None):
+    """Returns the plugin's name. Notes collects what the person should know. With "like", the download
+    must be that same plugin. "later" collects what it depends on, for when more plugins are on their way."""
     seen.add(str(id))
-    tmp, fn, b, depends = fetch_build(d, "plugin", source, id, ver, j)
+    tmp, fn, b, depends = fetch_build(d, "plugin", source, id, ver, j, builds)
     try:
-        i = plugin_info(tmp)
-        title = i["title"] or fn
-        old = [p for p in plugins(d.name) if p["title"].lower() == title.lower()]
-        on = next((p for p in old if p["enabled"]), None)
-        if old and extra:
-            if not on:
-                notes.append(f"Turn on {title}, which it needs")
-            return title
-        if on and on["version"] == i["version"]:
-            notes.append(f"{title} {i['version']} is already installed. It is the newest one that works on {ver}")
-            return title
-        (d / "plugins").mkdir(exist_ok=True)
-        dst = d / "plugins" / fn
-        if dst.exists() and fn not in [p["file"] for p in old if p["folder"] == "plugins"]:
-            raise Err(f"Another plugin already has the file name {fn}")
-        for p in old:
-            trash(d / p["folder"] / p["file"])
-        shutil.move(tmp, dst)
-        addon_remember(d, fn, [source, str(id), b["version"]], [p["file"].removesuffix(".disabled") for p in old])
-        was = next((p["version"] for p in old), None)
-        notes.append(f"{title} went from {was or 'an older version'} to {i['version']}. The old file is in the trash" if old
-                     else f"{title} {i['version']} was installed" + (", because it is needed" if extra else ""))
+        if like and not same_plugin(plugin_info(tmp), like):
+            raise Err(f"{SITES[source][0]} has a different plugin under this name")
+        title, there = place_plugin(d, tmp, fn, [source, str(id), b["version"]], notes, extra,
+                                    f"It is the newest one that works on {ver}")
     finally:
         tmp.unlink(missing_ok=True)
+    if there:
+        return title
     for x in b["needs"]:
         if str(x) not in seen and len(seen) < 10:
             try:
                 put_plugin(d, source, x, ver, j, notes, seen, True)
             except Err as e:
                 notes.append(f"A plugin that {title} needs could not be added: {e}")
-    if not extra:
-        have = {p["title"].lower() for p in plugins(d.name) if p["enabled"]}
-        if missing := [x for x in depends if x.lower() not in have]:
+            except (KeyError, TypeError, ValueError, AttributeError):
+                notes.append(f"A plugin that {title} needs could not be added: {SITES[source][0]} changed its answer format")
+    if later is not None:
+        later.append((title, depends))
+    elif not extra:
+        if missing := not_there(d, depends):
             notes.append(f"{title} also needs {', '.join(missing)}. Search for it here")
     return title
+
+
+def not_there(d, depends):
+    have = {p["title"].lower() for p in plugin_list(d) if p["enabled"]}
+    return [x for x in depends if x.lower() not in have]
+
+
+def place_plugin(d, tmp, fn, rec, notes, extra=False, newest=""):
+    """Move a checked file into the plugins folder: (the plugin's name, whether nothing had to be done)."""
+    i = plugin_info(tmp)
+    title = i["title"] or fn
+    old = [p for p in plugin_list(d) if p["title"].lower() == title.lower()]
+    on = next((p for p in old if p["enabled"]), None)
+    if old and extra:
+        if not on:
+            notes.append(f"Turn on {title}, which it needs")
+        return title, True
+    if on and on["version"] == i["version"]:
+        notes.append(f"{title} {i['version']} is already installed" + (f". {newest}" if newest else ""))
+        return title, True
+    (d / "plugins").mkdir(exist_ok=True)
+    dst = d / "plugins" / fn
+    if dst.exists() and fn not in [p["file"] for p in old if p["folder"] == "plugins"]:
+        raise Err(f"Another plugin already has the file name {fn}")
+    for p in old:
+        trash(d / p["folder"] / p["file"])
+    shutil.move(tmp, dst)
+    addon_remember(d, fn, rec, [p["file"].removesuffix(".disabled") for p in old])
+    was = next((p["version"] for p in old), None)
+    notes.append(f"{title} went from {was or 'an older version'} to {i['version']}. The old file is in the trash" if old
+                 else f"{title} {i['version']} was installed" + (", because it is needed" if extra else ""))
+    return title, False
 
 
 def put_datapack(d, source, id, ver, j, notes):
@@ -2210,6 +2237,325 @@ def curseforge_key(key):
             raise
 
 
+# ---------------------------------------------------------------- base plugins, and copying between servers
+# The base set is a folder with its own plugins folder, so the functions above work on it.
+# Its name can't be a server's name.
+BASE = DATA / ".base"
+
+
+def plugin_source(source):
+    return BASE if source == BASE.name else server_dir(source)
+
+
+def base_list():
+    rec = addon_records(BASE)
+    return [{**p, "site": SITES[rec[p["file"]][0]][0] if p["file"] in rec else ""} for p in plugin_list(BASE)]
+
+
+def base_put(tmp, fn, rec):
+    title = plugin_info(tmp)["title"].lower()
+    old = [p["file"] for p in plugin_list(BASE) if p["title"].lower() == title]
+    dst = BASE / "plugins" / fn
+    if dst.exists() and fn not in old:
+        raise Err(f"Another base plugin already has the file name {fn}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    for f in old:
+        (BASE / "plugins" / f).unlink()
+    shutil.move(tmp, dst)
+    addon_remember(BASE, fn, rec, old)
+
+
+def base_add(name, files):
+    """Put copies of a server's plugins into the base set."""
+    d = server_dir(name)
+    want = [p for p in plugin_list(d) if p["file"] in files and not p["broken"]]
+    if not want:
+        raise Err("Choose at least one plugin")
+    try:
+        known = origins(d, want)
+    except Err:
+        known = {}                       # they are looked up again when the base set is used
+    for p in want:
+        tmp = TMP / f"{uuid.uuid4().hex}.upload"
+        try:
+            shutil.copyfile(d / p["folder"] / p["file"], tmp)
+            base_put(tmp, p["file"].removesuffix(".disabled"), known.get(p["file"]))
+        finally:
+            tmp.unlink(missing_ok=True)
+    return f"{want[0]['title']} is in your base plugins" if len(want) == 1 else f"{len(want)} plugins are in your base plugins"
+
+
+def base_upload(path, filename):
+    p = tmp_file(path)
+    try:
+        if not filename.endswith(".jar") or plugin_info(p) is None:
+            raise Err("This is not a Paper plugin (.jar with plugin.yml inside)")
+        base_put(p, safe_name(filename), None)
+    finally:
+        p.unlink(missing_ok=True)
+
+
+def base_remove(file):
+    child(BASE / "plugins", file).unlink()
+    addon_remember(BASE, file, None, [file])
+
+
+def same_plugin(i, like):
+    """The same name, from the same author as far as the package of its main class tells."""
+    def pack(x):
+        w = x["main"].lower().split(".")[:-1]
+        return w[:3 if w[:1] == ["io"] or w[:2] in (["com", "github"], ["com", "gitlab"]) else 2]
+    return bool(i) and i["title"].lower() == like["title"].lower() and pack(i) == pack(like)
+
+
+def origins(d, items, problems=None):
+    """{file: [site, id, version]} for the plugins a site knows: installed from it, or the very same file is there."""
+    rec, res, hashes = addon_records(d), {}, {}
+    for p in items:
+        r = rec.get(p["file"].removesuffix(".disabled"))
+        if r:
+            res[p["file"]] = list(r)
+        else:
+            hashes[p["file"]] = (d / p["folder"] / p["file"]).read_bytes()
+    if not hashes:
+        return res
+
+    def modrinth():
+        by = {hashlib.sha512(b).hexdigest(): f for f, b in hashes.items()}
+        got = site_json("modrinth", "/version_files", {"hashes": list(by), "algorithm": "sha512"}) or {}
+        return {by[k]: ["modrinth", v["project_id"], v["version_number"]] for k, v in got.items() if k in by}
+
+    def hangar(f):
+        r = site_json("hangar", "/versions/hash/" + hashlib.sha256(hashes[f]).hexdigest())
+        return {f: ["hangar", r["namespace"]["slug"], ""]} if r else {}
+    found = guarded(modrinth, "modrinth", problems) or {}
+    res.update(found)
+    rest = [f for f in hashes if f not in found]
+    with ThreadPoolExecutor(4) as ex:
+        for r in ex.map(lambda f: guarded(lambda: hangar(f), "hangar", problems) or {}, rest):
+            res.update(r)
+    return res
+
+
+def guarded(fn, source, problems=None):
+    """fn(), or None with the reason added to problems: one site being down must not stop the others."""
+    try:
+        return fn()
+    except Err as e:
+        why = str(e)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        why = f"{SITES[source][0]} changed its answer format"
+    if problems is not None and why not in problems:
+        problems.append(why)
+
+
+def family(v):
+    """1.21.4 and 1.21.11 belong together, and so do 26.1 and 26.3."""
+    n = nums(v)
+    return n[:2] if n[:1] == [1] else n[:1]
+
+
+def relatives(ver):
+    """Other versions a plugin for this one may have been marked with, closest first. Older before newer:
+    Paper keeps old plugins working, not the other way round."""
+    try:
+        every = paper_versions()
+    except Err:
+        return []
+    every = [v for v in dict.fromkeys(every) if family(v) == family(ver) and re.match(r"^[\d.]+$", v) and v != ver]
+    older = sorted((v for v in every if nums(v) < nums(ver)), key=nums, reverse=True)
+    return older + sorted((v for v in every if nums(v) > nums(ver)), key=nums)
+
+
+def ways(d, p, ver, ver0, known, near, problems):
+    """The ways to get this plugin for version ver, best first. ver0 is the version its file is used on now, if known."""
+    if ver0 == ver:
+        yield {"how": "copy"}
+        return
+    cands = [(known[0], str(known[1]))] if known else []
+
+    def builds(c, v):
+        mine = []
+        b = guarded(lambda: BUILDS[c[0]](c[1], "plugin", v), c[0], mine)
+        # "not for this version" is an answer, not a problem
+        problems.extend(x for x in mine if x not in problems and re.search(r"limiting|can't be reached|error \d|unreadable|format", x))
+        return b or []
+
+    def exact(c):
+        b = builds(c, ver)
+        return b and {"how": "site", "source": c[0], "id": c[1], "builds": b, "like": None if known and c == cands[0] else p}
+    for c in cands:
+        if w := exact(c):
+            yield w
+
+    def named(s):
+        hits = guarded(lambda: FIND[s](p["title"], "plugin", ver), s, problems) or []
+        name = lambda t: plain(re.split(r"[|\[(]| - ", t)[0])
+        return [(s, r["id"]) for r in hits if name(r["title"]) == plain(p["title"])
+                and (not r["block"] or r["block"].startswith("No version") and s in ("modrinth", "hangar"))][:3]
+    with ThreadPoolExecutor(4) as ex:
+        more = [c for r in ex.map(named, FIND) for c in r if c not in cands]
+    for c in more:
+        if w := exact(c):
+            yield w
+    if near:
+        for c in cands + more:
+            if c[0] in ("modrinth", "hangar"):
+                # Python keeps the order of equals: the newest build of the closest version is first
+                close = lambda x: min((near.index(v) for v in x["for"] if v in near), default=99)
+                if b := sorted(builds(c, near), key=close):
+                    yield {"how": "near", "source": c[0], "id": c[1], "builds": b, "like": None if known and c == cands[0] else p,
+                           "for": next((v for v in near if v in b[0]["for"]), "another version")}
+    yield {"how": "same"}
+
+
+def transfer_plan(name, source):
+    """What copying each plugin to this server would do. Nothing is downloaded or changed."""
+    d, s = server_dir(name), plugin_source(source)
+    if s == d:
+        raise Err("Choose another server")
+    ver, ver0, problems = server_version(d), None if s == BASE else server_version(s), []
+    items = [p for p in plugin_list(s) if not p["broken"]]
+    have = {}
+    for p in plugin_list(d):
+        if p["enabled"] or p["title"].lower() not in have:
+            have[p["title"].lower()] = p["version"]
+    known = origins(s, items, problems) if ver != ver0 else {}
+    near = relatives(ver) if ver != ver0 else []
+
+    def one(p):
+        r = {k: p[k] for k in ("file", "title", "version", "enabled")}
+        r["installed"] = have.get(p["title"].lower())
+        r["settings"] = (s / "plugins" / p["title"]).is_dir() if s != BASE and p["title"] else False
+        w = next(ways(s, p, ver, ver0, known.get(p["file"]), near, problems))
+        r["how"] = w["how"]
+        if "builds" in w:
+            r.update(to=w["builds"][0]["version"], site=SITES[w["source"]][0], made=w.get("for", ""))
+        elif w["how"] == "same":
+            try:
+                plugin_fits(s / p["folder"] / p["file"], ver)
+            except (Unfit, KeyError, zipfile.BadZipFile) as e:
+                r.update(how="none", why=str(e) if isinstance(e, Unfit) else "can't be read")
+        return r
+    with ThreadPoolExecutor(5) as ex:
+        return {"version": ver, "from": ver0, "plugins": list(ex.map(one, items)), "problems": problems,
+                "running": bool(s != BASE and pid_of(s))}
+
+
+def bring_plugins(d, s, items, settings, j):
+    """Returns [{title, state: done / check / same / failed, text}]."""
+    ver, ver0, problems = server_version(d), None if s == BASE else server_version(s), []
+    j.say("Looking for the plugins on the sites")
+    known = origins(s, items, problems) if ver != ver0 else {}
+    near = relatives(ver) if ver != ver0 else []
+    res, later = [], []
+    for n, p in enumerate(items):
+        j.say(f"{p['title']} ({n + 1} of {len(items)})", n / len(items))
+        why, notes, state = "", [], "failed"
+        for w in ways(s, p, ver, ver0, known.get(p["file"]), near, problems):
+            notes = []
+            try:
+                if "builds" in w:
+                    put_plugin(d, w["source"], w["id"], ver, j, notes, set(), builds=w["builds"], like=w["like"], later=later)
+                    state = "done"
+                    if w["how"] == "near":
+                        state = "check"
+                        notes.append(f"Made for {w['for']}, not {ver}, so check that it works")
+                else:
+                    tmp, src = TMP / f"{uuid.uuid4().hex}.upload", s / p["folder"] / p["file"]
+                    try:
+                        shutil.copyfile(src, tmp)
+                        depends = plugin_fits(tmp, ver)
+                        place_plugin(d, tmp, p["file"].removesuffix(".disabled"), known.get(p["file"]) or
+                                     addon_records(s).get(p["file"].removesuffix(".disabled")), notes)
+                    finally:
+                        tmp.unlink(missing_ok=True)
+                    later.append((p["title"], depends))
+                    state = "done"
+                    if w["how"] == "same":
+                        state = "check"
+                        notes.append(f"No version for {ver} was found, so this is the same file. Check that it works")
+                if "already installed" in notes[0]:
+                    state, notes = "same", notes[:1]
+                break
+            except Unfit as e:
+                why = why or f"{p['version']} {e}"
+            except (Err, OSError, KeyError, zipfile.BadZipFile) as e:
+                why = why or (str(e) if isinstance(e, Err) else "The file can't be read")
+            except (TypeError, ValueError, AttributeError):
+                traceback.print_exc()
+                why = why or "The site changed its answer format"
+        if state == "failed":
+            notes = [why or f"No version for {ver} was found"]
+        elif settings and p["title"]:
+            try:
+                if note := bring_settings(d, s, p["title"], j):
+                    notes.append(note)
+            except (OSError, shutil.Error, Err) as e:
+                notes.append(f"Its settings could not be copied: {str(e)[:200]}")
+        res.append({"title": p["title"], "state": state, "text": ". ".join(notes)})
+    for title, depends in later:
+        if missing := not_there(d, depends):
+            for r in res:
+                if r["title"].lower() == title.lower():
+                    r["text"] += f". It also needs {', '.join(missing)}"
+                    r["state"] = "check"
+    for x in problems:
+        res.append({"title": "", "state": "check", "text": x})
+    return res
+
+
+def bring_settings(d, s, title, j):
+    src, dst = s / "plugins" / title, d / "plugins" / title
+    if "/" in title or title in (".", "..") or src.is_symlink() or not src.is_dir():
+        return ""
+    if os.path.lexists(dst):
+        return "This server's own settings for it were kept"
+    if free_space() < tree_size(src) + 500_000_000:
+        raise Err("there is not enough free space on the laptop")
+    j.say(f"Copying the settings of {title}")
+    tmp = TMP / uuid.uuid4().hex
+    try:
+        shutil.copytree(src, tmp, symlinks=True)
+        shutil.move(tmp, dst)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return "Its settings were copied"
+
+
+def summary(j, d, res):
+    """The one-line outcome. The full list goes to the app with the finished task."""
+    j.info["report"] = res
+    count = lambda *st: sum(1 for r in res if r["title"] and r["state"] in st)
+    n = count("done", "check")
+    parts = [f"{n} plugin{'' if n == 1 else 's'} added to {d.name}"]
+    if n := count("same"):
+        parts.append(f"{n} already there")
+    if n := count("failed"):
+        parts.append(f"{n} not added")
+    return ", ".join(parts)
+
+
+def transfer(name, source, files, settings=False):
+    d, s = server_dir(name), plugin_source(source)
+    if s == d:
+        raise Err("Choose another server")
+    items = [p for p in plugin_list(s) if p["file"] in files and not p["broken"]]
+    if not items:
+        raise Err("Choose at least one plugin")
+    settings = bool(settings) and s != BASE
+    if settings and pid_of(s):
+        raise Err(f"Stop {s.name} first. Settings copied while it runs can be damaged")
+
+    def run(j):
+        res = bring_plugins(d, s, items, settings, j)
+        text = summary(j, d, res)
+        if pid_of(d) and any(r["state"] in ("done", "check") and r["title"] for r in res):
+            text += ". Restart the server to use it"
+        return text
+    return job(f"Add plugins to {d.name}", name, run)
+
+
 # ---------------------------------------------------------------- create / delete a server
 def fetch(url):
     return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=30)
@@ -2224,7 +2570,7 @@ def paper_versions():
     return [x for g in (v.values() if isinstance(v, dict) else [v]) for x in g]
 
 
-def create(name, version, eula, online_mode=False, seed="", gamemode="survival", difficulty="easy"):
+def create(name, version, eula, online_mode=False, seed="", gamemode="survival", difficulty="easy", base=False):
     if not NAME_OK.match(name):
         raise Err("Use only letters, digits, dots, - and _ in the name")
     if not eula:
@@ -2273,7 +2619,15 @@ def create(name, version, eula, online_mode=False, seed="", gamemode="survival",
         except BaseException:
             shutil.rmtree(d, ignore_errors=True)
             raise
-        return f"{name} is ready. Start it to create its world"
+        extra = ""
+        items = [p for p in plugin_list(BASE) if not p["broken"]] if base else []
+        if items:
+            try:
+                extra = ". " + summary(j, d, bring_plugins(d, BASE, items, False, j))
+            except Exception as e:                      # the server itself is fine
+                traceback.print_exc()
+                extra = f". The base plugins could not be added: {e}"
+        return f"{name} is ready. Start it to create its world{extra}"
     return job(f"Create {name}", name, run)
 
 
@@ -2576,6 +2930,8 @@ METHODS = {
     "datapack_add": datapack_add, "plugins": plugins, "plugin_toggle": plugin_toggle, "plugin_add": plugin_add,
     "plugin_delete": lambda name, folder, file: trash(plugin_path(server_dir(name), folder, file)),
     "addon_search": addon_search, "addon_install": addon_install, "curseforge_key": curseforge_key,
+    "base_list": base_list, "base_add": base_add, "base_upload": base_upload, "base_remove": base_remove,
+    "transfer_plan": transfer_plan, "transfer": transfer,
     "versions": paper_versions, "create": create, "server_delete": server_delete,
     "ls": ls, "mkdir": mkdir, "rename": rename, "move": move,
     "trash": lambda paths: [trash(p) for p in paths] and None, "trash_list": trash_list,

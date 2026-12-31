@@ -151,7 +151,7 @@ function onJob(j) {
   if (j.state === "running") { if (!finished.has(j.id)) toast("j" + j.id, j.text, { title: j.title, progress: j.progress, stay: true }); return; }
   finished.add(j.id);
   toast("j" + j.id, j.text, { title: j.state === "error" ? j.title : null, err: j.state === "error" });
-  refresh(); S.page?.done?.(j);
+  refresh(); S.page?.done?.(j); if (j.report) showReport(j);
 }
 let ws;
 function listen() {
@@ -231,9 +231,9 @@ function route() {
   if (!S.info || !$("main")) return;
   const [p, a, b] = location.hash.slice(2).split("/").map(decodeURIComponent);
   S.page?.leave?.(); S.page = null;
-  document.querySelectorAll("nav a").forEach(x => { const on = x.dataset.p === (p === "s" ? "servers" : p || "servers"); x.classList.toggle("on", on); on ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"); });
+  document.querySelectorAll("nav a").forEach(x => { const on = x.dataset.p === (p === "s" || p === "base" ? "servers" : p || "servers"); x.classList.toggle("on", on); on ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"); });
   const m = $("main"); m.replaceChildren(); m.scrollTop = 0;
-  const f = { files: pageFiles, terminal: pageTerminal, s: () => pageServer(a, b || "overview") }[p] || pageServers;
+  const f = { files: pageFiles, terminal: pageTerminal, base: pageBase, s: () => pageServer(a, b || "overview") }[p] || pageServers;
   S.page = f(a) || {}; S.page.update?.(); banner(); paint();
 }
 addEventListener("hashchange", route);
@@ -272,7 +272,7 @@ function controls(s) {
 // ---------------------------------------------------------------- servers
 function pageServers() {
   const box = h("div", {}), m = $("main"); let last = "";
-  m.append(h("div.page", {}, h("div.head", {}, h("h1", {}, "Servers"), h("button", { onclick: act(createServer) }, "New server")), box));
+  m.append(h("div.page", {}, h("div.head", {}, h("h1", {}, "Servers"), h("a.btn", { href: "#/base" }, "Base plugins"), h("button", { onclick: act(createServer) }, "New server")), box));
   return { update() {
     if (!S.status) { box.replaceChildren(h("p.empty", {}, "Loading your servers")); return; }
     const key = JSON.stringify(S.status.servers.map(s => ({ ...s, stopping: s.stopping?.id, uptime: Math.floor((s.uptime || 0) / 60) }))); if (key === last) return; last = key;
@@ -286,15 +286,16 @@ function pageServers() {
   } };
 }
 async function createServer() {
-  const vs = await call("versions"), name = h("input", { required: true, pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]{0,40}", placeholder: "bedwars", autofocus: true, title: "Letters, digits, dots, - and _" }),
+  const [vs, base] = await Promise.all([call("versions"), call("base_list").catch(() => [])]), withBase = h("input", { type: "checkbox", checked: true }), name = h("input", { required: true, pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]{0,40}", placeholder: "bedwars", autofocus: true, title: "Letters, digits, dots, - and _" }),
     ver = h("select", {}, options(vs)), mode = h("select", {}, options([["survival", "Survival"], ["creative", "Creative"], ["adventure", "Adventure"]])), diff = h("select", {}, options([["peaceful", "Peaceful"], ["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]], "easy")),
     seed = h("input", { placeholder: "Random" }), online = h("input", { type: "checkbox" }), eula = h("input", { type: "checkbox", required: true }), seeds = seedFinder(seed, () => ver.value);
   ver.addEventListener("change", seeds.reload);
   const yes = await dialog("New server", [field("Name", name, "Also the folder name on the laptop"), field("Paper version", ver), h("div.grid2", { style: "grid-template-columns:1fr 1fr" }, field("Game mode", mode), field("Difficulty", diff)), field("World seed", seed), seeds.el,
+    base.length ? h("label.c", {}, withBase, h("span", {}, "Add the base plugins", h("br"), h("span.soft.small", {}, `${base.length === 1 ? base[0].title : base.length + " plugins"}, in the versions that fit this server.`))) : [],
     h("label.c", {}, online, h("span", {}, "Check Minecraft accounts", h("br"), h("span.soft.small", {}, "Off matches your other servers. Turn it on if everyone owns the game: then nobody can join under your name."))),
     h("label.c", {}, eula, h("span", {}, "I accept the ", h("a", { href: "https://aka.ms/MinecraftEULA", target: "_blank", rel: "noreferrer" }, "Minecraft EULA")))], { confirm: "Create server" });
   seeds.close(); if (!yes) return;
-  await call("create", { name: name.value, version: ver.value, gamemode: mode.value, difficulty: diff.value, seed: seed.value.trim(), online_mode: online.checked, eula: eula.checked });
+  await call("create", { name: name.value, version: ver.value, gamemode: mode.value, difficulty: diff.value, seed: seed.value.trim(), online_mode: online.checked, eula: eula.checked, base: base.length > 0 && withBase.checked });
 }
 
 // ---------------------------------------------------------------- one server
@@ -726,20 +727,78 @@ function tabDatapacks(box, name) {
   return { done: () => { load(); find.again(); } };
 }
 function tabPlugins(box, name) {
-  let dirty = false; const find = finder(name, "plugin"), load = () => call("plugins", { name }).then(draw).catch(oops); load();
+  let dirty = false; const find = finder(name, "plugin"), load = () => Promise.all([call("plugins", { name }), call("base_list")]).then(([l, b]) => draw(l, new Set(b.map(p => p.title.toLowerCase())))).catch(oops); load();
   const touched = () => { if (isUp(server(name))) dirty = true; load(); };
   const add = async files => { for (const f of files) { try { await call("plugin_add", { name, path: await upload(f), filename: f.name }); ok(f.name + " was added"); } catch (e) { oops(new Fail(`${f.name}: ${e.message}`)); } } touched(); };
   dropzone(box, add);
-  function draw(l) {
-    box.replaceChildren(...[h("div.head", {}, h("div.grow", {}, h("h2", {}, "Plugins"), h("p.small.soft", {}, "Changes apply after a restart.")), h("button.go", { onclick: act(async () => add(await pick(".jar", true))) }, "Add plugins (.jar)")), find.el,
+  function draw(l, base) {
+    box.replaceChildren(...[h("div.head", {}, h("div.grow", {}, h("h2", {}, "Plugins"), h("p.small.soft", {}, "Changes apply after a restart.")), h("button", { onclick: act(() => copyPlugins(name)) }, "Copy plugins"), h("button.go", { onclick: act(async () => add(await pick(".jar", true))) }, "Add plugins (.jar)")), find.el,
       dirty && h("div.note.row", { style: "margin-bottom:14px" }, h("span.grow", {}, "Restart the server to apply your changes."), h("button", { onclick: ev => { dirty = false; restart(server(name))(ev); load(); } }, "Restart")),
       l.length ? h("div.list", {}, l.map(p => h("div.item", {}, toggle(p.enabled, "Enable " + p.title, async on => { await call("plugin_toggle", { name, folder: p.folder, file: p.file, enabled: on }); touched(); }),
         h("div.grow" + (p.enabled ? "" : ".soft"), {}, h("b", {}, p.title), " ", h("span.soft.small", {}, p.version), h("p.small.soft.cut", {}, p.broken ? h("span.bad", {}, "Not a readable plugin") : p.info || p.file)),
+        !p.broken && (base.has(p.title.toLowerCase()) ? h("a.tag", { href: "#/base", title: "Open the base plugins" }, "In base") : h("button.flat", { title: "Keep a copy that you can add to any server", onclick: act(async () => { ok(await call("base_add", { name, files: [p.file] })); load(); }) }, "Add to base")),
         h("button.danger", { onclick: act(async () => { if (!await sure(`Delete ${p.title}?`, "The .jar moves to the trash. The plugin's settings folder stays.", "Delete")) return; await call("plugin_delete", { name, folder: p.folder, file: p.file }); touched(); }) }, "Delete")))) : h("p.empty", {}, "No plugins yet. Search for one by name, or drop .jar files here.")].filter(Boolean));
   }
   return { done: j => { if (/Restart the server to use it$/.test(j.text || "")) dirty = true; load(); find.again(); } };
 }
 
+/** Checkbox list. Returns the element and the chosen file names. */
+function chooser(items, row, on = () => true) {
+  const boxes = items.map(p => [p, h("input", { type: "checkbox", checked: on(p), disabled: p.how === "none" })]);
+  return { el: h("div.list.choose", {}, boxes.map(([p, i]) => h("label.item", {}, i, h("div.grow", {}, row(p))))), files: () => boxes.filter(([, i]) => i.checked).map(([p]) => p.file) };
+}
+/** Dialog that copies plugins to a server from the base set or another server, in versions that fit. */
+async function copyPlugins(name) {
+  const base = await call("base_list"), others = S.status.servers.filter(s => s.name !== name && s.version), from = h("select", {}, options([...(base.length ? [[".base", `Base plugins (${base.length})`]] : []), ...others.map(s => [s.name, `${s.name} (${s.version})`])]));
+  if (!from.options.length) { ok("There are no other servers and no base plugins to copy from."); return; }
+  const out = h("div", { "aria-live": "polite" }), keep = h("input", { type: "checkbox" }), keepRow = h("label.c", {}, keep, h("span", {}, "Copy their settings too", h("br"), h("span.soft.small", {}))); let list, n = 0;
+  const what = p => p.how === "none" ? h("span.bad", {}, `Can't be added: it ${p.why}`)
+    : p.how === "copy" ? "Same Minecraft version, so the same file"
+      : p.how === "site" ? `Newest version for this server from ${p.site}: ${p.to}`
+        : p.how === "near" ? h("span.warn", {}, `Made for ${p.made}, from ${p.site}: ${p.to}. It may not work`)
+          : h("span.warn", {}, "No version for this server was found. The same file is copied and may not work");
+  const load = async () => {
+    const m = ++n, src = from.value; list = null; keepRow.hidden = true; go.disabled = true; out.replaceChildren(h("p.soft", {}, "Looking for the versions that fit this server"));
+    try {
+      const d = await call("transfer_plan", { name, source: src }); if (m !== n) return;
+      list = chooser(d.plugins, p => [h("b", {}, p.title), " ", h("span.soft.small", {}, p.version), !p.enabled && [" ", h("span.tag", {}, "Off")], p.installed != null && [" ", h("span.tag", {}, `${name} has ${p.installed || "it"}`)], h("p.small.soft", {}, what(p))], p => p.enabled && p.how !== "none" && p.installed == null);
+      out.replaceChildren(...[...d.problems.map(p => h("p.small.warn", {}, p + ".")), d.plugins.length ? list.el : h("p.soft", {}, "There are no plugins here.")]);
+      const some = d.plugins.some(p => p.settings); keepRow.hidden = !some; keep.disabled = d.running; if (d.running) keep.checked = false;
+      $(".small", keepRow).textContent = d.running ? `Stop ${src} first: settings copied while it runs can be damaged.` : "Also what they saved, such as homes and permissions. Settings that this server already has stay.";
+      go.disabled = !d.plugins.some(p => p.how !== "none");
+    } catch (e) { if (m === n) out.replaceChildren(h("p.bad", {}, e.message)); }
+  };
+  from.addEventListener("change", load);
+  const done = dialog(`Copy plugins to ${name}`, [field("From", from), out, keepRow], { confirm: "Add plugins" }), go = $("dialog:last-of-type button.go"); load();
+  const yes = await done; n++; if (!yes || !list) return;
+  await call("transfer", { name, source: from.value, files: list.files(), settings: keep.checked && !keepRow.hidden });
+}
+/** What happened to each plugin. A toast is too short for that. */
+function showReport(j) {
+  const bad = j.report.filter(r => r.state === "failed"), look = j.report.filter(r => r.state === "check"), fine = j.report.filter(r => r.state === "done" || r.state === "same");
+  if (!bad.length && !look.length) return;                 // the toast says it all
+  const part = (t, l, c) => l.length ? h("section", {}, h("h3", {}, t), h("div.list", {}, l.map(r => h("div.item", {}, h("div.grow", {}, r.title && h("b", {}, r.title), h("p.small." + c, {}, r.text + (/[.!?]$/.test(r.text) ? "" : "."))))))) : [];
+  dialog(j.text.replace(/\. Restart the server to use it$/, "").replace(/^.*its world\. /, ""), [part("Not added", bad, "bad"), part("Check these", look, "warn"), part("Fine", fine, "soft")], { confirm: "OK", cancel: "" });
+}
+function pageBase() {
+  const box = h("div", {}), load = () => call("base_list").then(draw).catch(oops); $("main").append(h("div.page", {}, box)); load();
+  const add = async files => { for (const f of files) { try { await call("base_upload", { path: await upload(f), filename: f.name }); ok(f.name + " was added"); } catch (e) { oops(new Fail(`${f.name}: ${e.message}`)); } } load(); };
+  dropzone(box, add);
+  const take = act(async () => {
+    const from = h("select", {}, options(S.status.servers.map(s => s.name))), out = h("div", {}); let list, n = 0;
+    const show = async () => { const m = ++n; list = null; try { const l = (await call("plugins", { name: from.value })).filter(p => !p.broken); if (m !== n) return; list = chooser(l, p => [h("b", {}, p.title), " ", h("span.soft.small", {}, p.version)], p => p.enabled); out.replaceChildren(l.length ? list.el : h("p.soft", {}, "This server has no plugins.")); } catch (e) { oops(e); } };
+    from.addEventListener("change", show); show();
+    if (!await dialog("Add plugins to the base", [field("Server", from), out], { confirm: "Add to base" }) || !list) return;
+    ok(await call("base_add", { name: from.value, files: list.files() })); load();
+  });
+  function draw(l) {
+    box.replaceChildren(h("div.head", {}, h("h1", {}, "Base plugins"), S.status?.servers.length ? h("button", { onclick: take }, "Add from a server") : [], h("button.go", { onclick: act(async () => add(await pick(".jar", true))) }, "Add plugins (.jar)")),
+      h("p.soft", { style: "margin-bottom:14px;max-width:70ch" }, "Plugins you want on every server, whatever its Minecraft version. Add them on a server's Plugins tab with Copy plugins, or when you create a server. The app finds the version of each plugin that fits."),
+      l.length ? h("div.list", {}, l.map(p => h("div.item", {}, h("div.grow", {}, h("b", {}, p.title), " ", h("span.soft.small", {}, p.version), p.site && [" ", h("span.tag", {}, p.site)], h("p.small.soft.cut", {}, p.info || p.file)),
+        h("button.danger", { onclick: act(async () => { if (!await sure(`Remove ${p.title} from the base?`, "Servers that have it keep it.", "Remove")) return; await call("base_remove", { file: p.file }); load(); }) }, "Remove")))) : h("p.empty", {}, "No base plugins yet. Add them from a server, or drop .jar files here."));
+  }
+  return { done: load };
+}
 function tabHistory(box, name) {
   let days = 7, kind = "";
   const sel = h("select", { style: "width:auto", "aria-label": "Period", onchange: () => { days = +sel.value; load(); } }, options([[1, "Last 24 hours"], [7, "Last 7 days"], [30, "Last 30 days"], [0, "Everything"]].map(([a, b]) => [String(a), b]), "7")),
