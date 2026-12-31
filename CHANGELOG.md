@@ -2,6 +2,11 @@
 
 The top section is shown in the app when it offers an update.
 
+## 1.4.0
+
+- CPU, RAM, disk, battery and temperature are green, amber or red, depending on how high the load is or how low the battery is
+- The laptop's battery now shows whether it is charging, about how long it lasts at the current use, and when it will be full
+
 ## 1.3.0
 
 - A player's inventory now looks like the game's: slots with the real item pictures, counts and wear, the hotbar, armor and off hand, and the player wearing the armor

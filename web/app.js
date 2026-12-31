@@ -203,11 +203,21 @@ function frame() {
     h("main", {})));
   versionLine();
 }
+function batterySays(b) {
+  // an estimate: steps of 5 minutes from an hour up, so that it does not jump at every refresh
+  const t = b.left == null ? "" : b.left < 60 ? "less than a minute" : "about " + dur(b.left >= 3600 ? Math.round(b.left / 300) * 300 : b.left), w = b.watts ? `, using ${b.watts < 10 ? b.watts.toFixed(1) : Math.round(b.watts)} W` : "";
+  if (b.state === "charging") return `Charging, ${t ? `${b.limit < 100 ? b.limit + "%" : "full"} in ${t}` : "working out the time"}`;
+  if (b.state === "discharging") return `${b.plugged ? "Plugged in but draining" : "On battery"}, ${t ? t + " left" + w : "working out the time left"}`;
+  return b.state === "full" ? "Plugged in, full" : "Plugged in, not charging";
+}
 function sidebar() {
   const m = $("#machine"), y = S.status?.system; if (!m || !y) return;
-  const line = (t, v, txt) => [h("dt", {}, t), h("dd", {}, h("span.bar" + (v > .9 ? ".hot" : ""), {}, h("i", { style: `width:${Math.round(v * 100)}%` }))), h("dd.num", {}, txt || Math.round(v * 100) + "%")];
-  m.replaceChildren(h("b", {}, y.host), h("dl", {}, y.cpu != null && line("CPU", y.cpu), line("RAM", y.mem), line("Disk", y.disk), y.battery && line("Battery", y.battery.level / 100)),
-    h("p.small.soft", {}, [y.temp && `${Math.round(y.temp)} °C, `, "on for ", dur(y.uptime)]),
+  const heat = (v, warm, hot) => v >= hot ? ".hot" : v >= warm ? ".warm" : ".fine", b = y.battery;
+  const line = (t, v, c) => [h("dt", {}, t), h("dd", {}, h("span.bar" + c, {}, h("i", { style: `width:${Math.round(v * 100)}%` }))), h("dd.num.load" + c, {}, Math.round(v * 100) + "%")];
+  const low = b && (b.state === "charging" || b.level > 30 ? ".fine" : b.level > 15 ? ".warm" : ".hot");
+  m.replaceChildren(h("b", {}, y.host), h("dl", {}, y.cpu != null && line("CPU", y.cpu, heat(y.cpu, .6, .85)), line("RAM", y.mem, heat(y.mem, .75, .9)), line("Disk", y.disk, heat(y.disk, .75, .9)), b && line("Battery", b.level / 100, low)),
+    b && h("p.small.power", {}, batterySays(b)),
+    h("p.small.soft", {}, [y.temp && [h("span.load" + heat(y.temp, 70, 85), {}, `${Math.round(y.temp)} °C`), ", "], "on for ", dur(y.uptime)]),
     h("button.flat.small", { style: "margin:6px 0 0 -10px", onclick: act(async () => { await post("/api/disconnect"); S.info = null; login(); }) }, "Disconnect"));
 }
 function route() {

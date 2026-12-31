@@ -946,6 +946,100 @@ def set_boot(name):
 cpu_prev = None
 
 
+POWER = Path(os.environ.get("MCPANEL_POWER", "/sys/class/power_supply"))
+bat_lock, bat_seen = threading.Lock(), collections.deque()      # (time, watts, watt-hours) since the state last changed
+bat_state, bat_settled = None, 0
+
+
+def battery(now=None):
+    """Charge, whether it charges, and the time left at the average use of the last five minutes."""
+    global bat_state, bat_settled
+    now = time.monotonic() if now is None else now
+    level = energy = full = watts = 0
+    states, plugged, limit, cells = set(), False, 100, 0
+    for d in sorted(POWER.glob("*")):
+        def num(*names):
+            for n in names:
+                try:
+                    return abs(int((d / n).read_text())) / 1e6
+                except (OSError, ValueError):
+                    pass
+            return None
+
+        def text(n):
+            try:
+                return (d / n).read_text().strip()
+            except OSError:
+                return ""
+        if text("scope") == "Device":                # a wireless mouse or keyboard
+            continue
+        if text("type") != "Battery":
+            plugged = plugged or text("online") == "1"
+            continue
+        pct = num("capacity")
+        if pct is None:
+            continue
+        pct *= 1e6
+        cells, level = cells + 1, level + pct
+        states.add(text("status"))
+        volts = num("voltage_min_design", "voltage_now") or 1
+        e, f, w = num("energy_now"), num("energy_full"), num("power_now")
+        if e is None or not f:
+            e, f = num("charge_now"), num("charge_full")
+            e, f = (e * volts, f * volts) if e is not None and f else (None, None)
+        if w is None:
+            w = num("current_now")
+            w = w * volts if w is not None else None
+        if e is None:
+            energy = None                            # only a percentage: no watt-hours to divide
+        elif energy is not None:
+            energy, full = energy + e, full + f
+        watts += w or 0
+        end = num("charge_control_end_threshold")
+        if end and 0 < end * 1e6 < 100:
+            limit = min(limit, round(end * 1e6))
+    if not cells:
+        return None
+    level = level / cells if energy is None or not full else energy / full * 100 if cells > 1 else level
+    level = max(0, min(100, level))
+    if "Discharging" in states:
+        state = "discharging"
+    elif "Charging" in states:
+        state = "charging"
+    elif states == {"Full"}:
+        state = "full"
+    else:                                            # "Not charging" or "Unknown"
+        state = "idle" if plugged or "Not charging" in states else "discharging"
+    if energy is None:
+        energy, full, watts = level, 100, 0          # count in percent instead
+        real = False
+    else:
+        real = True
+    with bat_lock:
+        if state != bat_state:
+            # the reading can lag behind the plug, so wait a little after a change seen while running
+            bat_settled = now + 20 if bat_state else now
+            bat_state = state
+            bat_seen.clear()
+        if now >= bat_settled:
+            bat_seen.append((now, watts, energy))
+        while bat_seen and bat_seen[0][0] < now - (300 if watts else 1800):
+            bat_seen.popleft()
+        use = [w for _, w, _ in bat_seen if w]
+        rate = sum(use) / len(use) if use else 0
+        if not rate and bat_seen and now - bat_seen[0][0] >= 300:      # no power reading: see how fast the charge moves
+            rate = abs(energy - bat_seen[0][2]) / (now - bat_seen[0][0]) * 3600
+    left = None
+    if limit <= level:
+        limit = 100
+    if rate and state in ("charging", "discharging"):
+        left = (max(0, full * limit / 100 - energy) if state == "charging" else energy) / rate * 3600
+        if left > 7 * 86400:
+            left = None
+    return {"level": round(level), "state": state, "plugged": plugged, "limit": limit, "left": left,
+            "watts": rate if real and rate and left is not None else None}
+
+
 def system():
     global cpu_prev
     f = [int(x) for x in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:9]]
@@ -963,15 +1057,9 @@ def system():
                 temps.append(int((h / "temp1_input").read_text()) / 1000)
         except (OSError, ValueError):
             pass
-    bat = None
-    for b in Path("/sys/class/power_supply").glob("BAT*"):
-        try:
-            bat = {"level": int((b / "capacity").read_text()), "status": (b / "status").read_text().strip()}
-        except (OSError, ValueError):
-            pass
     return {"cpu": cpu, "mem": 1 - mem["MemAvailable"] / mem["MemTotal"], "memTotal": mem["MemTotal"],
             "disk": disk.used / disk.total, "diskFree": disk.free, "temp": max(temps, default=None),
-            "battery": bat, "uptime": float(Path("/proc/uptime").read_text().split()[0]),
+            "battery": battery(), "uptime": float(Path("/proc/uptime").read_text().split()[0]),
             "host": socket.gethostname()}
 
 

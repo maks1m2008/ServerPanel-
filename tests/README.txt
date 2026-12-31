@@ -6,6 +6,7 @@ setup.sh          rebuilds the simulated laptop. If checks about screen sessions
 t1.py, t2.py      server actions through the real app core over SSH (64 checks) and creating servers
 t3.py             finding and installing plugins and datapacks (28 checks) against mock_sites.py. Give sshd this line: SetEnv MCPANEL_ADDONS=http://127.0.0.1:8098
 t4.py             players: positions, inventory, map files (15 checks)
+t_battery.py      battery level, charging and time left (14 checks) with made-up battery files. Runs anywhere: python3 tests/t_battery.py
 ui.py             clicks through every screen with Playwright and saves screenshots
 signin_test.go (in the main folder)  checks every sign-in error message without a server: go test -run SignIn . with GOPATH set as in build.sh
 itemicons_test.go (in the main folder)  draws made-up items: go test -run Icon .
