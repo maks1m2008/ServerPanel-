@@ -2,6 +2,12 @@
 
 The top section is shown in the app when it offers an update.
 
+## 1.5.0
+
+- Base plugins: keep a set of plugins you want everywhere, and add it to a server of any Minecraft version. Find it on the Servers page, or tick it when you create a server
+- Copy plugins from one server to another with Copy plugins on the Plugins tab. The app finds the version of each plugin that fits and shows it before anything is changed
+- You can copy the plugins' settings too, while the other server is stopped. Settings that are already there stay
+
 ## 1.3.0
 
 - A player's inventory now looks like the game's: slots with the real item pictures, counts and wear, the hotbar, armor and off hand, and the player wearing the armor
