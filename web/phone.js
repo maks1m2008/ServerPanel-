@@ -45,7 +45,7 @@ const Phone = {
   /** A notification was tapped. Before the sign-in is done the page is only remembered. */
   open(hash) { if (location.hash !== hash) location.hash = hash; },
   /** The app is in front again: the connection may have died while the phone slept. */
-  awake() { if (S.info) post("/api/wake").then(refresh).catch(() => { }); else Phone.retry?.(); },
+  awake() { lookAgain(); if (S.info) post("/api/wake").then(refresh).catch(() => { }); else Phone.retry?.(); },
 
   saving() { toast("save", "Keep the app open until it is done", { title: "Downloading", stay: true }); },
   saved(error) { toasts.save?.remove(); delete toasts.save; error ? oops(new Fail(error)) : ok("Saved"); },

@@ -994,8 +994,8 @@ function offerUpdate() {
   document.body.append(d); d.showModal(); now.focus();
 }
 setInterval(checkUpdate, 6 * 3600e3);
-// A phone keeps the app open for days and stops its timers. Coming back to it looks again, sooner after a failure.
-document.addEventListener("visibilitychange", () => { if (!document.hidden && U.looked && Date.now() - U.looked > (U.error ? 60e3 : 30 * 60e3)) checkUpdate(); });
+/** A phone keeps the app open for days and stops its timers. Coming back to it looks again, sooner after a failure. */
+const lookAgain = () => { if (U.looked && Date.now() - U.looked > (U.error ? 60e3 : 30 * 60e3)) checkUpdate(); };
 
 // ---------------------------------------------------------------- notifications on the PC
 function pageNotify() {
