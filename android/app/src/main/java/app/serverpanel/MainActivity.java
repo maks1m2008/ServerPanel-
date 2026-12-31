@@ -51,7 +51,8 @@ public class MainActivity extends Activity {
     static MainActivity current;
 
     private WebView web;
-    private String home = "", saving;
+    private String home = "", page = "", saving;
+    private boolean loaded;
     private float top, bottom;
     private ValueCallback<Uri[]> picked;
     private Runnable asked;
@@ -99,7 +100,12 @@ public class MainActivity extends Activity {
             public void onPageStarted(WebView v, String url, android.graphics.Bitmap icon) { edges(); }
 
             @Override
-            public void onPageFinished(WebView v, String url) { edges(); }
+            public void onPageFinished(WebView v, String url) {
+                edges();
+                if (loaded || home.isEmpty()) return;
+                loaded = true;
+                if (!page.isEmpty()) call("Phone.open", page); // a notification tapped while the page was loading
+            }
 
             @Override
             public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
@@ -135,7 +141,7 @@ public class MainActivity extends Activity {
             startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, name), SAVE);
         });
 
-        String page = state != null ? state.getString("page", "") : page(getIntent());
+        page = state != null ? state.getString("page", "") : page(getIntent());
         new Thread(() -> {
             String url = Core.start(getApplicationContext());
             runOnUiThread(() -> {
@@ -146,6 +152,7 @@ public class MainActivity extends Activity {
                 }
                 home = url;
                 web.loadUrl(url + page);
+                page = "";
             });
         }).start();
     }
@@ -182,14 +189,15 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
         setIntent(i);
-        String p = page(i);
-        if (!p.isEmpty()) call("Phone.open", p);
+        if (page(i).isEmpty()) return;
+        page = page(i); // after Android had closed the app, this comes before the interface is there
+        if (loaded) call("Phone.open", page);
     }
 
     @Override
     protected void onStart() {
         super.onStart();
-        if (!home.isEmpty()) js("Phone.awake()");
+        if (loaded) js("Phone.awake()");
     }
 
     @Override

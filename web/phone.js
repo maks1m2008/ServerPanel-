@@ -40,7 +40,7 @@ const Phone = {
     return true;
   },
   /** A notification was tapped. Before the sign-in is done the page is only remembered. */
-  open(hash) { if (location.hash === hash) route(); else location.hash = hash; },
+  open(hash) { if (location.hash !== hash) location.hash = hash; },
   /** The app is in front again: the connection may have died while the phone slept. */
   awake() { if (S.info) post("/api/wake").then(refresh).catch(() => { }); else Phone.retry?.(); },
 

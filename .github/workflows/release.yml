@@ -108,19 +108,6 @@ jobs:
           timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
           npm install --no-save --silent playwright-core@1.56.1
           timeout 600 node tests/android_e2e.js old.apk new.apk shots
-      - if: always() # TEMPORARY: look at the screens through the log
-        run: |
-          pip install -q --break-system-packages pillow
-          python3 - <<'X'
-          import glob, base64, io
-          from PIL import Image
-          fs = sorted(glob.glob('shots/*.png')); ims = [Image.open(f).convert('RGB') for f in fs]; print(fs)
-          ims = [i.resize((300, i.height * 300 // i.width)) for i in ims]
-          W = Image.new('RGB', (7 * 304, (len(ims) + 6) // 7 * 672))
-          for k, i in enumerate(ims): W.paste(i.crop((0, 0, 300, 668)), (k % 7 * 304, k // 7 * 672))
-          b = io.BytesIO(); W.save(b, 'JPEG', quality=70); t = base64.b64encode(b.getvalue()).decode()
-          for k in range(0, len(t), 4000): print('IMG:' + t[k:k + 4000])
-          X
       - if: always()
         uses: actions/upload-artifact@v7
         with:
