@@ -997,15 +997,15 @@ setInterval(checkUpdate, 6 * 3600e3);
 // ---------------------------------------------------------------- notifications on the PC
 function pageNotify() {
   const box = h("div", {}), state = h("p.small.soft", { role: "status" }); let c, busy = false;
-  $("main").append(h("div.page.notify", {}, h("div.head", {}, h("h1", {}, "Notifications")), box));
+  $("main").append(h("div.page", { style: "max-width:720px" }, h("div.head", {}, h("h1", {}, "Notifications")), box));
   const set = async q => { busy = true; try { c = await post("/api/notify", q); } finally { busy = false; } draw(); };
   const line = (t, sub, on, change) => h("label.item", {}, h("div.grow", {}, h("b", {}, t), h("p.small.soft", {}, sub)), h("input", { type: "checkbox", checked: on, onchange: async e => { const i = e.target; i.disabled = true; try { await change(i.checked); } catch (x) { i.checked = !i.checked; oops(x); } finally { i.disabled = false; } } }));
   const say = () => { state.className = "small " + (c.error && c.state !== "ready" ? "warn" : "soft"); state.textContent = { ready: "Connected to the laptop", connecting: "Connecting to the laptop", waiting: `Can't reach the laptop now, trying again by itself. ${c.error}`, stopped: `Stopped: ${c.error} Disconnect here and connect again.` }[c.state] || "Starting"; };
   function draw() {
     if (!box.isConnected) return;
     const main = line("Show notifications on this PC", "Also when Server Panel is closed. A small part of it starts with Windows and stays beside the clock. It keeps your sign-in details on this PC, encrypted.", c.on, on => set({ on }));
-    box.replaceChildren(h("section.list", {}, main), ...(c.on ? [state, ...KINDS.map(([t, l]) => h("section", {}, h("h2", {}, t), h("div.list", {}, l.map(([k, a, b]) => line(a, b, c.kinds[k] !== false, on => set({ kinds: { ...c.kinds, [k]: on } }))))))
-      , h("div.row", {}, h("button", { onclick: act(async () => { await call("pc_test"); ok("Sent. It should appear in a few seconds"); }) }, "Send a test"), h("p.small.soft.grow", {}, "Nothing appears? Check that Do not disturb is off in Windows."))] : [])); say();
+    box.replaceChildren(h("section.list", {}, main), ...(c.on ? [h("div", { style: "margin:10px 4px 26px" }, state), ...KINDS.map(([t, l]) => h("section", {}, h("h2", {}, t), h("div.list", {}, l.map(([k, a, b]) => line(a, b, c.kinds[k] !== false, on => set({ kinds: { ...c.kinds, [k]: on } }))))))
+      , h("div.row", { style: "margin-top:20px" }, h("button", { onclick: act(async () => { await call("pc_test"); ok("Sent. It should appear in a few seconds"); }) }, "Send a test"), h("p.small.soft.grow", {}, "Nothing appears? Check that Do not disturb is off in Windows."))] : [])); say();
   }
   const look = async () => { if (busy) return; const x = await post("/api/notify/look").catch(() => null); if (!x || busy) return; const same = c && c.on === x.on; c = x; same ? say() : draw(); };
   look(); return { update: look };
