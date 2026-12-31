@@ -51,7 +51,6 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$(ls -d /usr/local/lib/android/sdk/ndk/27.* | tail -1)"
           UPDATE_REPO='${{ github.repository }}' bash android/core.sh arm64 libs
-          UPDATE_REPO='${{ github.repository }}' bash android/core.sh arm libs
           export UPDATE_REPO=o/r EXTRA_LDFLAGS="-X main.updateAPI=http://10.0.2.2:8097 -X main.updateSite=http://10.0.2.2:8097"
           VERSION=1.0.0 bash android/core.sh amd64 libs-old
           VERSION=1.1.0 bash android/core.sh amd64 libs-new
