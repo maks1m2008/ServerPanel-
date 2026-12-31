@@ -15,6 +15,9 @@ android {
         minSdk = 26
         targetSdk = 35
         versionName = number
+        // Only processors that core.sh built for. Firebase brings small libraries for others, and with those
+        // the app would install on such a phone and then not start.
+        ndk { abiFilters.addAll((project.findProperty("abis") ?: "arm64-v8a,armeabi-v7a").tokenize(",")) }
         versionCode = number.tokenize(".").inject(0) { a, b -> a * 100 + (b as int) }
     }
     signingConfigs {
@@ -24,6 +27,8 @@ android {
             storePassword = "serverpanel"
             keyAlias = "serverpanel"
             keyPassword = "serverpanel"
+            enableV1Signing = true // some phones' own installers still look for the oldest and the newest kind
+            enableV3Signing = true
         }
     }
     buildTypes { release { signingConfig = keyText ? signingConfigs.release : signingConfigs.debug } }
