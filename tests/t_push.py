@@ -50,6 +50,9 @@ def play(steps):
 kinds = lambda steps: [k for k, _ in play(steps)]
 A1, N = ["Al"], []
 ok("paused after someone left", kinds([(0, "running", A1, True), (60, "running", N, True), (120, "paused", N, True)]) == ["paused"])
+ok("paused and asleep, also when nobody joined since the start", kinds([(0, "off", N, False), (5, "starting", N, True), (30, "running", N, True), (95, "paused", N, True), (700, "running", N, True), (705, "sleeping", N, True)]) == ["paused", "sleep"])
+ok("paused again after a stop and a new start", kinds([(0, "off", N, False), (5, "running", N, False), (70, "paused", N, False), (90, "off", N, False), (200, "running", N, False), (265, "paused", N, False)]) == ["paused", "paused"])
+ok("paused, when the watcher itself was restarted before", kinds([(0, "running", N, True), (30, "paused", N, True)]) == ["paused"])
 ok("a server list ping that wakes it for a moment says nothing", kinds([(0, "running", A1, True), (60, "running", N, True), (120, "paused", N, True), (130, "running", N, True), (150, "paused", N, True)]) == ["paused"])
 r = play([(0, "paused", N, True), (60, "running", N, True), (65, "running", A1, True)])
 ok("a join wakes a paused server, with the name", r == [("woke", "Al joined.")], r)

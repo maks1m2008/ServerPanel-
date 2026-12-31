@@ -1530,33 +1530,29 @@ class ServerNews:
 
     def __init__(self):
         self.state = None                            # None until the first look, so a restart says nothing
-        self.played = False                          # someone was online since the last "paused"
-        self.empty_since = self.paused_at = None
+        self.empty_since = self.paused_at = None     # paused_at stays until someone plays or the server stops
 
     def look(self, name, state, players, watched, now):
         old, self.state, out = self.state, state, None
         if old is None:
-            self.played = bool(players)
             self.paused_at = now if state == "paused" else None
         elif state == "paused" and old != "paused":
-            self.paused_at = now if self.paused_at is None else self.paused_at
-            if self.played:
+            if self.paused_at is None:               # else a look at the server list woke it for a moment
+                self.paused_at = now
                 out = ("paused", f"{name} is paused", "Nobody is online. It wakes up when someone joins.")
-                self.played = False
         elif state == "sleeping" and old not in ("sleeping", "off"):
             if self.paused_at is not None or self.empty_since is not None and now - self.empty_since > 300:
                 out = ("sleep", f"{name} went to sleep", "Nobody was online. It starts again when someone joins.")
-            self.paused_at, self.played = None, False
         elif old == "sleeping" and state in ("starting", "running") and watched:
-            out = ("woke", f"{name} woke up", "Someone wants to join. It is starting.")
+            out = ("woke", f"{name} woke up", "It is starting. Joining works in about a minute.")
         elif players and self.paused_at is not None:
             out = ("woke", f"{name} woke up", f"{' and '.join(players[:2])}{' and others' if len(players) > 2 else ''} joined.")
         if players:
-            self.played, self.paused_at, self.empty_since = True, None, None
+            self.paused_at = self.empty_since = None
         elif self.empty_since is None and state == "running":
             self.empty_since = now
         if state in ("off", "sleeping"):
-            self.empty_since = None
+            self.paused_at = self.empty_since = None
         return out
 
 
