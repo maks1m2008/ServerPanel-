@@ -860,6 +860,123 @@ def start_server(d, j):
     raise Err(f"{d.name} is still loading after 4 minutes. Check its console")
 
 
+# ---------------------------------------------------------------- delayed stop
+# A countdown lives in a file and its thread checks that file, so it goes on after the app closes,
+# and the next copy of the app can show it and cancel it.
+STOPS = DATA / "stops"
+WARN_AT = (3600, 1800, 600, 300, 60, 30, 10)     # seconds before the stop
+WARN_IN = {                                      # by game language; {} is the time
+    "en": ("The server will stop in {}.", "The stop was cancelled. The server keeps running."),
+    "uk": ("Сервер зупиниться через {}.", "Зупинку скасовано. Сервер працює далі."),
+    "ru": ("Сервер остановится через {}.", "Остановка отменена. Сервер работает дальше."),
+    "pl": ("Serwer zatrzyma się za {}.", "Zatrzymanie anulowane. Serwer działa dalej."),
+}
+UNITS = {                                        # after 1, after 2 to 4, after 5 and more
+    "en": (("hour", "hours", "hours"), ("minute", "minutes", "minutes"), ("second", "seconds", "seconds")),
+    "uk": (("годину", "години", "годин"), ("хвилину", "хвилини", "хвилин"), ("секунду", "секунди", "секунд")),
+    "ru": (("час", "часа", "часов"), ("минуту", "минуты", "минут"), ("секунду", "секунды", "секунд")),
+    "pl": (("godzinę", "godziny", "godzin"), ("minutę", "minuty", "minut"), ("sekundę", "sekundy", "sekund")),
+}
+LANG_FILE = HOME / ".mc-idle-langs.json"         # idle.py notes there which language each player's game uses
+stop_threads = []
+
+
+def time_words(lang, seconds):
+    size, unit = next((s, u) for s, u in ((3600, 0), (60, 1), (1, 2)) if seconds % s == 0)
+    n = seconds // size
+    one = n == 1 if lang in ("en", "pl") else n % 10 == 1 and n % 100 != 11
+    few = 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14
+    return f"{n} {UNITS[lang][unit][0 if one else 1 if few else 2]}"
+
+
+def tell_players(d, seconds=None):
+    """Tell everyone online that the server stops in so many seconds, or that it does not stop after all."""
+    names = has_players(d)
+    known, groups = read_json(LANG_FILE, {}), {}
+    for n in names:
+        lang = str(known.get("name:" + n.lower(), "")).split("_")[0]
+        groups.setdefault((lang,) if lang in WARN_IN else ("uk", "en"), []).append(n)
+    for langs, who in groups.items():
+        text = "\n".join(WARN_IN[x][1] if seconds is None else WARN_IN[x][0].format(time_words(x, seconds))
+                         for x in langs)
+        line = json.dumps({"text": text, "color": "gold"})     # plain ASCII, so it is readable on every server
+        for n in ["@a"] if len(groups) == 1 else who:
+            console(d, f"minecraft:tellraw {n} {line}")
+
+
+def stop_plan(d):
+    """The countdown of this server, or None. One whose process is gone (laptop restarted) does not count."""
+    p = read_json(STOPS / (d.name + ".json"), None)
+    try:
+        if p and Path(f"/proc/{p['pid']}/stat").read_text().rsplit(")", 1)[1].split()[19] == p["born"]:
+            return p
+    except (OSError, KeyError, IndexError):
+        pass
+    return None
+
+
+def stop_forget(d):
+    (STOPS / (d.name + ".json")).unlink(missing_ok=True)
+
+
+def stop_later(name, minutes, off=False):
+    d = server_dir(name)
+    if not isinstance(minutes, int) or not 1 <= minutes <= 720:
+        raise Err("Choose between 1 minute and 12 hours")
+    if not pid_of(d):
+        raise Err("The server is not running")
+    tell_players(d, minutes * 60)
+    plan = {"id": uuid.uuid4().hex[:8], "at": time.time() + minutes * 60, "off": bool(off), "pid": os.getpid(),
+            "born": Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19]}
+    STOPS.mkdir(parents=True, exist_ok=True)
+    write_atomic(STOPS / (d.name + ".json"), json.dumps(plan))
+    stop_threads[:] = [t for t in stop_threads if t.is_alive()]
+    t = threading.Thread(target=stop_wait, args=(d, plan, minutes * 60))
+    stop_threads.append(t)
+    t.start()
+
+
+def stop_wait(d, plan, last):
+    current = lambda: (stop_plan(d) or {}).get("id") == plan["id"]
+    while (left := plan["at"] - time.time()) > 0:
+        if not current():
+            return
+        due = [x for x in WARN_AT if left <= x < last]
+        if due:
+            last = min(due)
+            try:
+                tell_players(d, last)
+            except (Err, OSError):
+                pass                                 # the stop itself reports a console that does not work
+        time.sleep(min(0.5, max(left, 0.01)))
+    while current():
+        if not pid_of(d) and not plan["off"] and not locked(d):
+            return stop_forget(d)                    # it fell asleep by itself in the meantime
+        try:
+            if not locked(d):
+                return do_stop(d.name, plan["off"])
+        except Err:
+            pass                                     # a backup or a restart is running: right after it
+        time.sleep(1)
+
+
+def locked(d):
+    """True while a reset, restart or backup of this server runs, also one started by another copy of the app."""
+    try:
+        os.kill(int((d / ".reset.lock").read_text()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def stop_cancel(name):
+    d = server_dir(name)
+    if not stop_plan(d):
+        raise Err(f"{name} has no planned stop any more")
+    stop_forget(d)
+    tell_players(d)
+
+
 def do_start(name):
     d = server_dir(name)
     jar_of(d)
@@ -869,7 +986,9 @@ def do_start(name):
             if pid_of(d):
                 raise Err(f"{name} is already running")
             watcher_stop()
+            stop_forget(d)
             for other in java_servers():
+                stop_forget(other)
                 stop_server(other, j)
             start_server(d, j)
             watcher_start(d)
@@ -882,6 +1001,7 @@ def do_stop(name, off=False, force=False):
 
     def run(j):
         with switch_lock:
+            stop_forget(d)
             if off and watcher()[1] == d:
                 watcher_stop()
             stop_server(d, j, force)
@@ -991,6 +1111,9 @@ def status():
              "port": pr.get("server-port") or "25565", "level": pr.get("level-name") or "world",
              "watched": wdir == d, "boot": boot == d.name, "players": [], "online": 0,
              "max": int(pr["max-players"]) if pr.get("max-players", "").isdigit() else 20}
+        plan = stop_plan(d)
+        if plan and (plan["off"] or run.get(d)):
+            s["stopping"] = {"id": plan["id"], "off": plan["off"], "left": max(0, plan["at"] - time.time())}
         try:
             s["last"] = (d / "logs/latest.log").stat().st_mtime
         except OSError:
@@ -2335,7 +2458,8 @@ def init(idle, start):
 
 
 METHODS = {
-    "init": init, "status": status, "start": do_start, "stop": do_stop, "restart": do_restart, "sleep": do_sleep,
+    "init": init, "status": status, "start": do_start, "stop": do_stop, "stop_later": stop_later,
+    "stop_cancel": stop_cancel, "restart": do_restart, "sleep": do_sleep,
     "set_boot": set_boot, "command": lambda name, text: console(server_dir(name), text),
     "subscribe": subscribe, "history": history, "people": people,
     "positions": positions, "inventory": inventory, "world_save": world_save,
@@ -2378,6 +2502,8 @@ def main():
     for line in sys.stdin:
         pool.submit(handle, json.loads(line))
     pool.shutdown(wait=True)
+    for t in stop_threads:               # the app closed: planned stops still happen
+        t.join()
 
 
 main()

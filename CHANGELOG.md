@@ -2,6 +2,12 @@
 
 The top section is shown in the app when it offers an update.
 
+## 1.5.0
+
+- Stop a server later: in the Stop menu choose when, from 1 minute to 2 hours. Players are warned in the game chat right away and again as the time runs out, the last time 10 seconds before
+- The warnings come in each player's game language when the sleep watcher knows it, otherwise in Ukrainian and English
+- The time left is shown on the server, and Cancel stop calls it off. The countdown goes on when the app is closed
+
 ## 1.3.0
 
 - A player's inventory now looks like the game's: slots with the real item pictures, counts and wear, the hotbar, armor and off hand, and the player wearing the armor
