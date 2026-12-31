@@ -50,6 +50,7 @@ type App struct {
 	noWindow    bool
 	game        gameFiles
 	quit        chan struct{} // closed when a new version has taken over
+	wake        chan struct{} // the phone is in use again: reconnect now
 }
 
 type client struct {
@@ -114,7 +115,11 @@ func (a *App) watch(s *Session, gen int) {
 	a.mu.Unlock()
 	a.broadcast(map[string]any{"event": "connection", "state": "lost"})
 	for wait := time.Second; ; wait = min(wait*2, 15*time.Second) {
-		time.Sleep(wait)
+		select {
+		case <-time.After(wait):
+		case <-a.wake:
+			wait = time.Second
+		}
 		a.mu.Lock()
 		stale := a.gen != gen
 		a.mu.Unlock()
@@ -267,6 +272,19 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/disconnect", func(w http.ResponseWriter, r *http.Request) {
 		drain(r)
 		a.disconnect()
+		reply200(w, true)
+	})
+
+	mux.HandleFunc("POST /api/wake", func(w http.ResponseWriter, r *http.Request) {
+		drain(r)
+		if s, err := a.session(); err == nil {
+			go s.check(4 * time.Second)
+		} else {
+			select {
+			case a.wake <- struct{}{}:
+			default: // nothing is waiting to reconnect
+			}
+		}
 		reply200(w, true)
 	})
 
@@ -520,24 +538,34 @@ func saveLogin(l Login, remember bool) {
 	writeConf("login.json", s)
 }
 
+func newApp(addr string) (*App, net.Listener, error) {
+	t := make([]byte, 24)
+	rand.Read(t)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &App{token: hex.EncodeToString(t), host: ln.Addr().String(), clients: map[*client]bool{}, seen: time.Now(), quit: make(chan struct{}), wake: make(chan struct{})}, ln, nil
+}
+
+func (a *App) address() string { return "http://" + a.host + "/?t=" + a.token }
+
 func main() {
 	addr := flag.String("listen", "127.0.0.1:0", "address for the interface")
 	noWindow := flag.Bool("no-window", false, "print the address instead of opening a window")
 	takeover := flag.Bool("takeover", false, "used by an update: continue in the window of the old version")
 	flag.Parse()
 
-	t := make([]byte, 24)
-	rand.Read(t)
-	ln, err := net.Listen("tcp", *addr)
+	a, ln, err := newApp(*addr)
 	if err != nil {
 		log.Fatal(err)
 	}
-	a := &App{token: hex.EncodeToString(t), host: ln.Addr().String(), clients: map[*client]bool{}, seen: time.Now(), noWindow: *noWindow, quit: make(chan struct{})}
+	a.noWindow = *noWindow
 	if *takeover {
 		a.takeOver(os.Stdin)
 	}
 	go http.Serve(ln, a.routes())
-	u := "http://" + a.host + "/?t=" + a.token
+	u := a.address()
 	if *noWindow || *takeover {
 		fmt.Println(u)
 	}

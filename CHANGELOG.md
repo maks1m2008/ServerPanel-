@@ -2,6 +2,13 @@
 
 The top section is shown in the app when it offers an update.
 
+## 1.5.0
+
+- Server Panel for Android: the same servers, players, chat, console, plugins, files and terminal, laid out for a phone
+- The phone app can notify you, also when it is closed: a server paused, went to sleep or woke up, the laptop's battery is low, or its charger was unplugged. Set it up once on the Laptop page
+- The phone app signs in by itself when you saved the password, and tells you when Tailscale is off
+- The phone app updates itself from here too. Android asks you to confirm
+
 ## 1.4.0
 
 - CPU, RAM, disk, battery and temperature are green, amber or red, depending on how high the load is or how low the battery is

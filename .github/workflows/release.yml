@@ -1,4 +1,4 @@
-# Builds ServerPanel.exe. On main, a VERSION that has no release yet is published, and the app offers it.
+# Builds ServerPanel.exe and ServerPanel.apk. On main, a VERSION that has no release yet is published, and the app offers it.
 name: Build and release
 on:
   push:
@@ -38,6 +38,84 @@ jobs:
           name: builds
           path: out/
 
+  # The app's core for Android, with the same Go and libraries. The NDK comes from GitHub's machine.
+  android-core:
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+      volumes: ["/usr/local/lib/android:/usr/local/lib/android"]
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git golang-go golang-golang-x-crypto-dev golang-github-pkg-sftp-dev golang-github-gorilla-websocket-dev
+      - uses: actions/checkout@v7
+      - name: Build
+        run: |
+          export ANDROID_NDK_HOME="$(ls -d /usr/local/lib/android/sdk/ndk/27.* | tail -1)"
+          UPDATE_REPO='${{ github.repository }}' bash android/core.sh arm64 libs
+          export UPDATE_REPO=o/r EXTRA_LDFLAGS="-X main.updateAPI=http://10.0.2.2:8097 -X main.updateSite=http://10.0.2.2:8097"
+          VERSION=1.0.0 bash android/core.sh amd64 libs-old
+          VERSION=1.1.0 bash android/core.sh amd64 libs-new
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-core
+          path: libs*/
+
+  android:
+    needs: android-core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-core
+          path: android
+      - name: Build the app
+        working-directory: android
+        env:
+          ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
+        run: |
+          mkdir ../out
+          ./gradlew -q assembleRelease -Plibs=../libs
+          cp app/build/outputs/apk/release/app-release.apk ../out/ServerPanel.apk
+          "$(ls -d "$ANDROID_HOME"/build-tools/36.* | tail -1)/apksigner" verify --print-certs ../out/ServerPanel.apk
+          ls -l ../out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk
+          path: out/
+      - name: Builds for the emulator
+        working-directory: android
+        run: |
+          for x in old:1.0.0 new:1.1.0; do
+            VERSION=${x#*:} ./gradlew -q assembleDebug -Plibs=../libs-${x%:*}
+            cp app/build/outputs/apk/debug/app-debug.apk ../${x%:*}.apk
+          done
+      - name: Start an emulated phone
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          T="$ANDROID_HOME/cmdline-tools/latest/bin" I="system-images;android-35;google_apis;x86_64"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME" # both tools must look in the same place
+          yes | "$T/sdkmanager" --install emulator "$I" >/dev/null
+          echo no | "$T/avdmanager" create avd -n phone -k "$I" -d pixel_7 --force
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          sleep 5; kill -0 $! || { cat emulator.log; exit 1; }
+      - name: Simulated laptop
+        run: sudo env "PATH=$PATH" bash tests/android_setup.sh
+      - name: Try the app
+        run: |
+          trap 'tail -30 emulator.log' ERR
+          timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+          npm install --no-save --silent playwright-core@1.56.1
+          timeout 600 node tests/android_e2e.js old.apk new.apk shots
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: phone-screens
+          path: |
+            shots/
+            emulator.log
+
   update-test:
     needs: build
     runs-on: windows-latest
@@ -50,7 +128,7 @@ jobs:
       - run: python tests/update_e2e.py out/old.exe out/new.exe
 
   release:
-    needs: [build, update-test]
+    needs: [build, update-test, android]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     concurrency: release
@@ -62,12 +140,19 @@ jobs:
         with:
           name: builds
           path: out
+      - uses: actions/download-artifact@v8
+        with:
+          name: apk
+          path: out
       - name: Publish the version if it is new
         env:
           GH_TOKEN: ${{ github.token }}
+          HAS_KEY: ${{ secrets.ANDROID_KEY != '' }}
         run: |
           V="$(tr -d '[:space:]' < VERSION)"
           if gh release view "v$V" >/dev/null 2>&1; then echo "Version $V is already published"; exit 0; fi
           awk -v v="$V" '/^## /{on = ($2 == v); next} on' CHANGELOG.md > notes.md
           grep -q '[^[:space:]]' notes.md || { echo "CHANGELOG.md has no section for $V"; exit 1; }
-          gh release create "v$V" out/ServerPanel.exe --target "$GITHUB_SHA" --title "Server Panel $V" --notes-file notes.md --latest
+          # An app signed with a throwaway key could never be updated, so it is not published.
+          APK=out/ServerPanel.apk; [ "$HAS_KEY" = true ] || { APK=; echo "::warning::No ANDROID_KEY secret, so this release has no Android app"; }
+          gh release create "v$V" out/ServerPanel.exe $APK --target "$GITHUB_SHA" --title "Server Panel $V" --notes-file notes.md --latest

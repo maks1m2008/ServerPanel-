@@ -26,10 +26,7 @@ var (
 	updateSite = "https://github.com"
 )
 
-const (
-	updateAsset   = "ServerPanel.exe"
-	maxUpdateSize = 200 << 20
-)
+const maxUpdateSize = 200 << 20
 
 type release struct {
 	Version string `json:"version"`
@@ -230,6 +227,9 @@ func (a *App) update(ctx context.Context) (string, error) {
 	if rel == nil {
 		return "", errors.New("This is already the newest version")
 	}
+	if device == "phone" {
+		return a.downloadAPK(ctx, rel)
+	}
 	exe, err := ownPath()
 	if err != nil {
 		return "", &UserError{"update", "Can't find the program file to update.", err.Error()}
@@ -282,6 +282,20 @@ func (a *App) update(ctx context.Context) (string, error) {
 	done = true
 	time.AfterFunc(3*time.Second, func() { close(a.quit) }) // time for the window to get the answer
 	return u, nil
+}
+
+// downloadAPK gets the new version of the Android app and returns where it is. Android installs it,
+// and only if it is signed with the same key as this one.
+func (a *App) downloadAPK(ctx context.Context, rel *release) (string, error) {
+	dst := filepath.Join(os.TempDir(), "update.apk")
+	err := fetchUpdate(ctx, rel, dst, func(p float64) {
+		a.broadcast(map[string]any{"event": "update", "progress": p})
+	})
+	if err != nil {
+		os.Remove(dst)
+		return "", &UserError{"update", "The download from GitHub failed, so nothing was changed. Try again.", err.Error()}
+	}
+	return dst, nil
 }
 
 // startNew runs the new version and waits until its interface is ready.
@@ -382,6 +396,10 @@ func (a *App) updateRoutes(mux *http.ServeMux) {
 		u, err := a.update(context.WithoutCancel(r.Context()))
 		if err != nil {
 			fail(w, 502, err)
+			return
+		}
+		if device == "phone" {
+			reply200(w, map[string]string{"file": u})
 			return
 		}
 		reply200(w, map[string]string{"url": u})

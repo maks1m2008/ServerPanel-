@@ -1,0 +1,40 @@
+plugins { id "com.android.application" version "9.5.3" }
+
+def number = System.getenv("VERSION") ?: rootProject.file("../VERSION").text.trim()
+// The signing key: a PKCS12 file in base64, from the repository's secret ANDROID_KEY. Its password protects nothing
+// by itself. Without the secret the app is signed with a throwaway key and can't update an installed one.
+def keyText = System.getenv("ANDROID_KEY")
+def keyFile = new File(System.getenv("RUNNER_TEMP") ?: System.getProperty("java.io.tmpdir"), "serverpanel.p12")
+if (keyText) keyFile.bytes = keyText.decodeBase64()
+
+android {
+    namespace = "app.serverpanel"
+    compileSdk = 36
+    defaultConfig {
+        applicationId = "app.serverpanel"
+        minSdk = 26
+        targetSdk = 35
+        versionName = number
+        versionCode = number.tokenize(".").inject(0) { a, b -> a * 100 + (b as int) }
+    }
+    signingConfigs {
+        if (keyText) release {
+            storeType = "pkcs12"
+            storeFile = keyFile
+            storePassword = "serverpanel"
+            keyAlias = "serverpanel"
+            keyPassword = "serverpanel"
+        }
+    }
+    buildTypes { release { signingConfig = keyText ? signingConfigs.release : signingConfigs.debug } }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    // core.sh puts the libraries here. The emulator test asks for x86_64.
+    sourceSets { main { jniLibs.srcDirs = [project.findProperty("libs") ?: "../libs"] } }
+    packaging { jniLibs { useLegacyPackaging = true } } // compressed, so that the download is smaller
+}
+
+dependencies {
+    implementation platform("com.google.firebase:firebase-bom:35.2.0")
+    implementation "com.google.firebase:firebase-messaging"
+    implementation "androidx.core:core:1.16.0"
+}
