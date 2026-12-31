@@ -75,7 +75,7 @@ function pick(accept, multiple) {
 function upload(file) {
   const id = "u" + ++nid;
   return new Promise((res, rej) => {
-    const x = new XMLHttpRequest(), start = Date.now();
+    const x = new XMLHttpRequest(), start = Date.now(); if (PHONE) { Phone.app("busy", true); x.onloadend = () => Phone.app("busy", false); }
     x.open("POST", "/api/upload");
     x.upload.onprogress = e => toast(id, e.loaded < e.total ? `${size(e.loaded)} of ${size(e.total)}` : "Finishing", { title: "Uploading " + file.name, progress: e.loaded / e.total, stay: true });
     x.onload = () => { toasts[id]?.remove(); delete toasts[id]; const d = JSON.parse(x.responseText || "{}"); x.status === 200 ? res(d.tmp) : rej(new Fail(d.error)); };
@@ -173,7 +173,7 @@ function listen() {
 function banner() { const b = $(".lost"); if (S.lost && !b) $("main")?.prepend(h("div.lost", {}, "Connection lost. Trying to reconnect. Tasks already started keep going on the server.")); else if (!S.lost) b?.remove(); }
 
 // ---------------------------------------------------------------- sign in
-async function login(msg) {
+async function login(msg, left) {
   document.title = "Server Panel"; S.page = null;
   const st = await fetch("/api/state").then(r => r.json()).catch(() => ({ saved: {} })), sv = st.saved;
   const host = h("input", { value: sv.host || "", placeholder: "100.101.102.103", required: true, autocomplete: "off", spellcheck: false, name: "host" }),
@@ -185,10 +185,10 @@ async function login(msg) {
   if (msg) show(msg, true);
   let trust = "";
   const f = h("form", { onsubmit: async e => {
-    e.preventDefault(); go.disabled = true; go.textContent = "Connecting"; note.replaceChildren();
+    e.preventDefault(); Phone.retry = null; go.disabled = true; go.textContent = "Connecting"; note.replaceChildren();
     try {
       const r = await post("/api/connect", { host: host.value.trim(), port: +port.value, user: user.value.trim(), password: pass.value, remember: keep.checked, useSaved: !!sv.hasPassword, trust });
-      S.info = r.info; S.host = r.host; S.status = null; S.lost = false; frame(); route(); refresh();
+      S.info = r.info; S.host = r.host; S.status = null; S.lost = false; frame(); route(); refresh(); if (PHONE) Phone.register().catch(() => { });
     } catch (x) {
       trust = "";
       if (x.code === "key_new" || x.code === "key_changed") {
@@ -198,15 +198,20 @@ async function login(msg) {
     } finally { go.disabled = false; go.textContent = "Connect"; }
   } }, h("h1", {}, "Connect to your server"), note,
     h("div.pair", {}, field("Address", host), field("Port", port)), field("Username", user), field("Password", pass),
-    st.canRemember && h("label.c", {}, keep, h("span", {}, "Remember the password on this PC")), h("div", {}, go));
+    st.canRemember && h("label.c", {}, keep, h("span", {}, `Remember the password on this ${PHONE ? "phone" : "PC"}`)), h("div", {}, go));
   $("#app").replaceChildren(h("div.gate", {}, f, h("div.sky", {}, scene("server panel", "running"))));
-  paint(); (!sv.host ? host : !sv.user ? user : pass).focus();
+  paint();
+  if (!PHONE) return (!sv.host ? host : !sv.user ? user : pass).focus();
+  // Signs in by itself with the saved password, once Tailscale is on.
+  Phone.bars(); const known = sv.host && sv.user && sv.hasPassword && !msg && !left;
+  const begin = Phone.retry = () => { if (!f.isConnected || go.disabled) return; const t = Phone.tailscale(host.value.trim()); if (t) note.replaceChildren(t); else { if (note.querySelector("button")) note.replaceChildren(); if (known) f.requestSubmit(); } };
+  begin();
 }
 
 // ---------------------------------------------------------------- frame and routes
 function frame() {
   $("#app").replaceChildren(h("div.frame", {},
-    h("nav", {}, ...[["servers", "Servers"], ["files", "Storage"], ["terminal", "Terminal"]].map(([p, t]) => h("a", { href: "#/" + p, "data-p": p }, t)), h("div.machine", { id: "machine" }), h("div.version", { id: "version" })),
+    h("nav", {}, ...(PHONE ? Phone.nav : [["servers", "Servers"], ["files", "Storage"], ["terminal", "Terminal"]]).map(([p, t]) => h("a", { href: "#/" + p, "data-p": p }, PHONE && glyph(p), t)), h("div.machine", { id: "machine" }), h("div.version", { id: "version" })),
     h("main", {})));
   versionLine();
 }
@@ -231,10 +236,11 @@ function route() {
   if (!S.info || !$("main")) return;
   const [p, a, b] = location.hash.slice(2).split("/").map(decodeURIComponent);
   S.page?.leave?.(); S.page = null;
-  document.querySelectorAll("nav a").forEach(x => { const on = x.dataset.p === (p === "s" || p === "base" ? "servers" : p || "servers"); x.classList.toggle("on", on); on ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"); });
+  document.querySelectorAll("nav a").forEach(x => { const on = x.dataset.p === (p === "s" || p === "base" ? "servers" : p === "notifications" ? "laptop" : p || "servers"); x.classList.toggle("on", on); on ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"); });
   const m = $("main"); m.replaceChildren(); m.scrollTop = 0;
-  const f = { files: pageFiles, terminal: pageTerminal, base: pageBase, s: () => pageServer(a, b || "overview") }[p] || pageServers;
-  S.page = f(a) || {}; S.page.update?.(); banner(); paint();
+  const f = { files: pageFiles, terminal: pageTerminal, base: pageBase, s: () => pageServer(a, b || "overview"), ...(PHONE && { laptop: Phone.laptop, notifications: Phone.notifications }) }[p] || pageServers;
+  $(".frame").classList.toggle("inner", PHONE && ["s", "notifications", "base"].includes(p));
+  S.page = f(a) || {}; S.page.update?.(); banner(); paint(); if (PHONE) Phone.bars();
 }
 addEventListener("hashchange", route);
 const go = p => { location.hash = "#/" + p; };
@@ -252,11 +258,11 @@ const start = s => act(async () => {
 const stop = s => act(async () => {
   const off = h("input", { type: "radio", name: "m", value: "off", style: "width:18px;min-height:18px;margin:2px 0 0" }), nap = h("input", { type: "radio", name: "m", checked: true, style: "width:18px;min-height:18px;margin:2px 0 0" });
   const at = h("select", { onchange: () => hint() }, options([["0", "Now"], ["1", "In 1 minute"], ["5", "In 5 minutes"], ["10", "In 10 minutes"], ["15", "In 15 minutes"], ["30", "In 30 minutes"], ["60", "In 1 hour"], ["120", "In 2 hours"]], "0")), note = h("p.small.soft", { role: "status" });
-  const hint = () => { note.textContent = +at.value ? "Players get a warning in the game chat now and again as the time runs out, the last one 10 seconds before. You can cancel it, and it also works with this app closed." : "Players get no warning."; };
+  const hint = () => { if (PHONE) setTimeout(() => { const b = $("dialog[open] button.go"); if (b) b.classList.add("danger"), b.textContent = +at.value ? "Stop " + at.selectedOptions[0].text.toLowerCase() : "Stop now"; }); note.textContent = +at.value ? "Players get a warning in the game chat now and again as the time runs out, the last one 10 seconds before. You can cancel it, and it also works with this app closed." : "Players get no warning."; };
   hint();
   if (!await dialog(`Stop ${s.name}?`, [s.online > 0 && h("p", {}, `${s.players.join(", ") || s.online + " players"} will be disconnected.`),
     s.watched && h("label.c", {}, nap, h("span", {}, h("b", {}, "Put it to sleep"), h("br"), h("span.soft", {}, "It starts again when someone joins"))),
-    s.watched && h("label.c", {}, off, h("span", {}, h("b", {}, "Turn it off"), h("br"), h("span.soft", {}, "Nobody can start it by joining"))), field("When", at), note], { confirm: "Stop", danger: s.online > 0 })) return;
+    s.watched && h("label.c", {}, off, h("span", {}, h("b", {}, "Turn it off"), h("br"), h("span.soft", {}, "Nobody can start it by joining"))), PHONE ? Phone.times(at) : field("When", at), note], { confirm: "Stop", danger: s.online > 0 })) return;
   const how = { name: s.name, off: off.checked || !s.watched };
   await (+at.value ? call("stop_later", { ...how, minutes: +at.value }) : call("stop", how)); refresh();
 });
@@ -272,16 +278,17 @@ function controls(s) {
 // ---------------------------------------------------------------- servers
 function pageServers() {
   const box = h("div", {}), m = $("main"); let last = "";
-  m.append(h("div.page", {}, h("div.head", {}, h("h1", {}, "Servers"), h("a.btn", { href: "#/base" }, "Base plugins"), h("button", { onclick: act(createServer) }, "New server")), box));
+  m.append(h("div.page", {}, h("div.head", {}, h("h1", {}, "Servers"), !PHONE && h("a.btn", { href: "#/base" }, "Base plugins"), h("button", { onclick: act(createServer), "aria-label": "New server" }, PHONE ? [glyph("plus", 20), "New"] : "New server")), box));
   return { update() {
     if (!S.status) { box.replaceChildren(h("p.empty", {}, "Loading your servers")); return; }
     const key = JSON.stringify(S.status.servers.map(s => ({ ...s, stopping: s.stopping?.id, uptime: Math.floor((s.uptime || 0) / 60) }))); if (key === last) return; last = key;
     const main = S.status.servers.find(isUp) || S.status.servers.find(s => s.state === "sleeping"), rest = S.status.servers.filter(s => s !== main).sort((a, b) => (b.last || 0) - (a.last || 0));
     box.replaceChildren(...[main && h("div.sky.hero", {}, scene(main.name, main.state), h("a.name.shade", { href: link(main.name) }, main.name),
-      h("p.shade", {}, says(main) + (isUp(main) && main.uptime ? `, up ${dur(main.uptime)}` : "")), h("p.shade", {}, main.players.join(", ")), stopLine(main), h("div.row.wrap", {}, controls(main), h("a.btn", { href: link(main.name), style: "color:var(--ink)" }, "Open"))),
+      h("p.shade", {}, says(main) + (isUp(main) && main.uptime ? `, up ${dur(main.uptime)}` : "")), h("p.shade", {}, main.players.join(", ")), stopLine(main), PHONE ? h("div.row", {}, h("a.btn" + (isUp(main) ? ".go" : ""), { href: link(main.name) }, "Open"), controls(main)) : h("div.row.wrap", {}, controls(main), h("a.btn", { href: link(main.name), style: "color:var(--ink)" }, "Open"))),
       rest.length ? h("div.list", {}, rest.map(s => h("div.item", {}, h("div.sky.thumb", {}, scene(s.name, s.state)),
-        h("div.grow", {}, h("a.t", { href: link(s.name) }, s.name), h("p.small.soft", {}, `${s.version ? "Paper " + s.version : "No Paper file"}, last used ${when(s.last)}`)), s.boot && h("span.tag", {}, "At laptop start"), h("button", { onclick: start(s) }, "Start"))))
-        : !main && h("p.empty", {}, "There are no servers in your home folder yet. Create the first one with New server.")].filter(Boolean));
+        h("div.grow", {}, h("a.t", { href: link(s.name) }, s.name), h("p.small.soft", {}, `${s.version ? "Paper " + s.version : "No Paper file"}, ${PHONE ? "" : "last "}used ${when(s.last)}`)), s.boot && h("span.tag", {}, "At laptop start"), h("button", { onclick: start(s) }, "Start"))))
+        : !main && h("p.empty", {}, "There are no servers in your home folder yet. Create the first one with New server."),
+      PHONE && Phone.row(null, "Base plugins", "Plugins you can add to any server", "#/base")].filter(Boolean));
     paint();
   } };
 }
@@ -301,49 +308,52 @@ async function createServer() {
 // ---------------------------------------------------------------- one server
 const TABS = { overview: ["Overview", tabOverview], players: ["Players", tabPlayers], console: ["Console", tabConsole], chat: ["Chat", tabChat], worlds: ["Worlds", tabWorlds], datapacks: ["Datapacks", tabDatapacks], plugins: ["Plugins", tabPlugins], history: ["History", tabHistory], settings: ["Settings", tabSettings] };
 function pageServer(name, tab) {
-  if (!TABS[tab]) tab = "overview";
-  const m = $("main"), full = ["console", "chat"].includes(tab), band = h("div.sky.band", {}), body = h("div" + (full ? ".grow" : ".page"), full ? { style: "display:flex;flex-direction:column;min-height:0" } : {});
-  const page = h("div.page.full", full ? {} : { style: "height:auto" }, band, h("div.tabs", {}, Object.entries(TABS).map(([k, [t]]) => h("a" + (k === tab ? ".on" : ""), { href: link(name, k), "aria-current": k === tab ? "page" : null }, t))), body);
+  const stopping = PHONE && tab === "stop"; if (!TABS[tab]) tab = "overview";
+  const m = $("main"), full = ["console", "chat"].includes(tab), sub = PHONE && tab !== "overview", band = h(sub ? "header.bar" : "div.sky.band", {}), body = h("div" + (full ? ".grow" : ".page"), full ? { style: "display:flex;flex-direction:column;min-height:0" } : {});
+  const page = h("div.page.full", full ? {} : { style: "height:auto" }, band, !PHONE && h("div.tabs", {}, Object.entries(TABS).map(([k, [t]]) => h("a" + (k === tab ? ".on" : ""), { href: link(name, k), "aria-current": k === tab ? "page" : null }, t))), body);
   m.append(page); $(".tabs .on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   let last = "", inner;
   const up = () => {
     const s = server(name); if (!S.status) return;
     if (!s) { page.replaceChildren(h("div.page", {}, h("h1", {}, `${name} is not on the laptop any more`), h("p", { style: "margin-top:12px" }, h("a.btn", { href: "#/servers" }, "Back to servers")))); return; }
     const key = JSON.stringify([s.state, s.online, s.players, s.version, s.watched, s.boot, s.stopping?.id, Math.floor((s.uptime || 0) / 60), !!running()]);
-    if (key !== last) { last = key; band.replaceChildren(scene(name, s.state), h("div", {}, h("h1.shade", {}, name), h("p.shade", {}, `${says(s)}${isUp(s) && s.uptime ? `, up ${dur(s.uptime)}` : ""}. ${s.version ? "Paper " + s.version : ""}`), stopLine(s)), h("div.row.wrap", {}, controls(s))); paint(); }
+    if (key !== last) { last = key; if (sub) band.replaceChildren(...Phone.bar(TABS[tab][0], `${name}, ${says(s)[0].toLowerCase()}${says(s).slice(1)}`, link(name))); else band.replaceChildren(scene(name, s.state), h("div", {}, h("h1.shade", {}, PHONE && h("a.up", { href: "#/servers", "aria-label": "Back to servers" }, glyph("back", 26)), name), h("p.shade", {}, `${says(s)}${isUp(s) && s.uptime ? `, up ${dur(s.uptime)}` : ""}. ${s.version ? "Paper " + s.version : ""}`), stopLine(s)), h("div.row" + (PHONE ? "" : ".wrap"), {}, controls(s))); paint(); }
     if (!inner) inner = TABS[tab][1](body, name, s) || {};
     inner.update?.(s);
+    if (stopping && !up.asked) { up.asked = true; history.replaceState(null, "", link(name)); if (isUp(s)) stop(s)(); }
   };
   return { update: up, log: e => e.server === name && inner?.log?.(e), done: j => inner?.done?.(j), leave: () => inner?.leave?.() };
 }
 const cmd = (name, text) => call("command", { name, text });
 
+async function managePlayer(name, p) {
+  const { ops } = await call("people", { name }), b = (t, c, danger) => h("button" + (danger ? ".danger" : ""), { type: "button", onclick: act(async () => { if (danger && !await sure(`${t} ${p}?`, danger, t)) return; await cmd(name, c); ok(`${t}: sent`); }) }, t);
+  await dialog(p, [h("div.quick", {}, b("Survival", `gamemode survival ${p}`), b("Creative", `gamemode creative ${p}`), b("Spectator", `gamemode spectator ${p}`), b("Heal", `effect give ${p} minecraft:instant_health 1 10`)),
+    h("div.quick", {}, ops.includes(p) ? b("Remove operator", `deop ${p}`) : b("Make operator", `op ${p}`), b("Kick", `kick ${p}`, "They can join again right away."), b("Ban", `ban ${p}`, "They can't join again until you use the command pardon."))], { confirm: "Done", cancel: "" });
+}
 function tabOverview(box, name) {
-  const pl = h("div", {}), quick = h("div.quick", {}), saved = h("div.quick", {}), recent = h("div", {}); let last = "", ppl = {};
-  box.append(h("div.cols", {}, h("div", {}, h("section", {}, h("h2", {}, "Players online"), pl), h("section", {}, h("h2", {}, "Recent activity"), recent)),
+  const pl = h("div", {}), quick = h("div.quick", {}), saved = h("div.quick", {}), recent = h("div", {}); let last = "", ppl = {}, hub;
+  if (PHONE) hub = Phone.hub(box, name, quick, saved, act(add)); else box.append(h("div.cols", {}, h("div", {}, h("section", {}, h("h2", {}, "Players online"), pl), h("section", {}, h("h2", {}, "Recent activity"), recent)),
     h("div", {}, h("section", {}, h("h2", {}, "World"), quick), h("section", {}, h("div.row", {}, h("h2.grow", {}, "Your commands"), h("button.flat", { onclick: act(add) }, "Add")), saved))));
   const Q = [["Day", "time set day"], ["Night", "time set night"], ["Clear weather", "weather clear"], ["Rain", "weather rain"], ["Peaceful", "difficulty peaceful"], ["Easy", "difficulty easy"], ["Normal", "difficulty normal"], ["Hard", "difficulty hard"], ["Save now", "save-all"]];
-  quick.append(...Q.map(([t, c]) => h("button", { title: c, onclick: act(async () => { await cmd(name, c); ok(t + ": sent"); }) }, t)));
+  const one = ([t, c]) => h("button", { title: c, onclick: act(async () => { await cmd(name, c); ok(t + ": sent"); }) }, t);
+  quick.append(...(PHONE ? [Q[0], Q[1], ["Clear", Q[2][1]], Q[3], Q[8]].map(one) : Q.map(one)), PHONE ? h("button", { onclick: () => Phone.sheet("Difficulty", Q.slice(4, 8).map(one)) }, "Difficulty") : "");
   let list = [];
   const draw = () => saved.replaceChildren(...(list.length ? list.map((c, i) => h("span.row", { style: "gap:0" }, h("button", { title: c.cmd, onclick: act(async () => { await cmd(name, c.cmd); ok(c.name + ": sent"); }) }, c.name),
-    h("button.flat", { title: "Remove " + c.name, "aria-label": "Remove " + c.name, onclick: act(async () => { if (!await sure(`Remove ${c.name}?`, c.cmd, "Remove")) return; list.splice(i, 1); await call("saved_commands_set", { commands: list }); draw(); }) }, "×"))) : [h("p.soft", {}, "Save commands you type often. They appear here on every server.")]));
+    h("button.flat", { title: "Remove " + c.name, "aria-label": "Remove " + c.name, onclick: act(async () => { if (!await sure(`Remove ${c.name}?`, c.cmd, "Remove")) return; list.splice(i, 1); await call("saved_commands_set", { commands: list }); draw(); }) }, "×"))) : PHONE ? [] : [h("p.soft", {}, "Save commands you type often. They appear here on every server.")]));
   async function add() {
     const n = h("input", { required: true, maxLength: 30, placeholder: "Keep inventory" }), c = h("input", { required: true, placeholder: "gamerule keepInventory true" });
     if (!await dialog("Add a command", [field("Button name", n), field("Command", c, "Without the slash")], { confirm: "Add" })) return;
     list.push({ name: n.value.trim(), cmd: c.value.trim().replace(/^\//, "") }); await call("saved_commands_set", { commands: list }); draw();
   }
   call("saved_commands").then(l => { list = l; draw(); }).catch(oops);
+  if (PHONE) return { update(s) { quick.querySelectorAll("button").forEach(b => b.disabled = !isUp(s)); hub(s); } };
   call("people", { name }).then(p => { ppl = p; last = ""; S.page?.update?.(); }).catch(() => { });
   call("history", { name, days: 14 }).then(d => { const ev = d.events.filter(e => !["command", "say"].includes(e[1])).slice(-12).reverse(); recent.replaceChildren(ev.length ? eventTable(ev) : h("p.soft", {}, "Nothing happened in the last two weeks.")); }).catch(oops);
-  async function player(p) {
-    const op = ppl.ops?.includes(p), b = (t, c, danger) => h("button" + (danger ? ".danger" : ""), { type: "button", onclick: act(async () => { if (danger && !confirm(`${t} ${p}?`)) return; await cmd(name, c); ok(`${t}: sent`); if (/^(de)?op /.test(c)) setTimeout(() => call("people", { name }).then(x => ppl = x), 800); }) }, t);
-    await dialog(p, [h("div.quick", {}, b("Survival", `gamemode survival ${p}`), b("Creative", `gamemode creative ${p}`), b("Spectator", `gamemode spectator ${p}`), b("Heal", `effect give ${p} minecraft:instant_health 1 10`)),
-      h("div.quick", {}, op ? b("Remove operator", `deop ${p}`) : b("Make operator", `op ${p}`), b("Kick", `kick ${p}`, true), b("Ban", `ban ${p}`, true))], { confirm: "Done", cancel: "" });
-  }
   return { update(s) {
     quick.querySelectorAll("button").forEach(b => b.disabled = !isUp(s));
     const k = JSON.stringify([s.players, s.online, s.state, ppl.ops]); if (k === last) return; last = k;
-    pl.replaceChildren(s.players.length ? h("div.list", {}, s.players.map(p => h("div.item", {}, h("b.grow", {}, p, ppl.ops?.includes(p) && [" ", h("span.tag", {}, "operator")]), h("button", { onclick: act(() => player(p)) }, "Manage")))) : h("p.soft", {}, isUp(s) ? "Nobody is online." : "The server is not running."));
+    pl.replaceChildren(s.players.length ? h("div.list", {}, s.players.map(p => h("div.item", {}, h("b.grow", {}, p, ppl.ops?.includes(p) && [" ", h("span.tag", {}, "operator")]), h("button", { onclick: act(async () => { await managePlayer(name, p); ppl = await call("people", { name }); last = ""; S.page?.update?.(); }) }, "Manage")))) : h("p.soft", {}, isUp(s) ? "Nobody is online." : "The server is not running."));
   } };
 }
 const WORD = { join: "joined", leave: "left", start: "Server started", stop: "Server stopped" };
@@ -364,7 +374,7 @@ function tabPlayers(box, name) {
     area = h("select", { "aria-label": "Map size", onchange: () => again() }, options([["64", "Close"], ["128", "Medium"], ["256", "Far"]], "128")),
     view = h("select", { "aria-label": "View", onchange: () => again() }, options([["", "Automatic view"], ["sky", "From the sky"], ["level", "At the player's height"]])),
     auto = h("input", { type: "checkbox", checked: true }), now = h("button", { onclick: act(() => load()) }, "Refresh"), save = h("button", { title: "Runs save-all, so the map shows the world as it is now", onclick: act(async () => { await call("world_save", { name, dir: me()?.dir }); await load(); }) }, "Save world and refresh");
-  const wrap = h("div.players", { hidden: true }, h("div", {}, map, under), h("div", {}, h("div.row.wrap", { style: "margin-bottom:12px" }, area, view), h("div.row.wrap", {}, now, save), h("label.c", { style: "margin:12px 0" }, auto, h("span", {}, "Refresh every minute")), list, info));
+  const wrap = h("div.players", { hidden: true }, h("div", {}, map, PHONE && Phone.zoom(area), under), h("div", {}, h("div.row.wrap.view", { style: "margin-bottom:12px" }, !PHONE && area, view), h("div.row.wrap", {}, now, save), h("label.c", { style: "margin:12px 0" }, auto, h("span", {}, "Refresh every minute")), list, info));
   const none = h("p.empty", {}, "Loading"); box.append(none, wrap);
   let who = "", people = [], pic = null, gone = false, busy = null, seen = null, turn = 0;
   const me = () => people.find(p => p.name === who);
@@ -389,12 +399,12 @@ function tabPlayers(box, name) {
     if (!(x >= 0 && z >= 0 && x < pic.size && z < pic.size)) return;
     under.textContent = `${y > -32768 ? nice(pic.names[pic.block[i]]) + ", " : "Not known, "}${x + pic.x0} / ${y > -32768 ? y : "?"} / ${z + pic.z0}`;
   };
-  cv.onpointerleave = () => legend();
-  const legend = () => { const p = me(); under.textContent = p ? `${who}: ${at(p).join(" / ")}, ${dimName(p.dim)}. North is up. Point at the map to see blocks.` : ""; };
+  cv.onpointerleave = () => { if (!PHONE) legend(); };
+  const legend = () => { const p = me(); under.textContent = p ? `${who}: ${at(p).join(" / ")}, ${dimName(p.dim)}. North is up. ${PHONE ? "Tap" : "Point at"} the map to see blocks.` : ""; };
 
   function rows() {
     list.replaceChildren(h("div.list", {}, people.map(p => h("div.item" + (p.name === who ? ".on" : ""), {}, h("button.flat.grow.who", { "aria-pressed": String(p.name === who), onclick: () => { who = p.name; again(); } }, h("b", {}, p.name), h("span.small.soft.num", {}, `${at(p).join(" / ")}, ${dimName(p.dim)}`)),
-      h("button", { onclick: act(() => bag(p.name)) }, "Inventory")))));
+      h("button", { onclick: act(() => bag(p.name)) }, PHONE ? "Items" : "Inventory"), PHONE && h("button.dots", { "aria-label": "Manage " + p.name, onclick: act(() => managePlayer(name, p.name)) }, glyph("more"))))));
   }
   async function picture(t) {
     const p = me(); rows(); legend(); if (!p) return;
@@ -518,7 +528,7 @@ const past = {};
 function entry(name, placeholder, send, cls = "") {
   const hist = past[name + cls] ||= []; let at = hist.length;
   const i = h("input", { placeholder, maxLength: 600, "aria-label": placeholder, spellcheck: false, autocomplete: "off", onkeydown: e => {
-    if (e.key === "ArrowUp" && at > 0) { i.value = hist[--at]; e.preventDefault(); } else if (e.key === "ArrowDown" && at < hist.length) { i.value = hist[++at] || ""; e.preventDefault(); } } }), b = h("button.go", {}, "Send");
+    if (e.key === "ArrowUp" && at > 0) { i.value = hist[--at]; e.preventDefault(); } else if (e.key === "ArrowDown" && at < hist.length) { i.value = hist[++at] || ""; e.preventDefault(); } } }), b = h("button.go", { "aria-label": "Send" }, PHONE ? glyph("send") : "Send");
   return { el: h("form.entry" + cls, { onsubmit: async e => { e.preventDefault(); const v = i.value.trim(); if (!v) return; b.disabled = true; try { await send(v); hist.push(v); at = hist.length; i.value = ""; } catch (x) { oops(x); } b.disabled = false; i.focus(); } }, i, b),
     enable: on => { i.disabled = b.disabled = !on; i.placeholder = on ? placeholder : "Start the server to type here"; } };
 }
@@ -556,14 +566,14 @@ function tabWorlds(box, name) {
   function draw(d) {
     box.replaceChildren(h("section", {}, h("div.row.wrap", {}, h("h2.grow", {}, "Worlds"), h("button", { onclick: act(addMap) }, "Add a map (.zip)")),
       h("div.list", {}, d.worlds.map(w => h("div.item", {}, h("div.grow", {}, h("b", {}, w.name), " ", w.active && h("span.tag", {}, "In use"), h("p.small.soft", {}, w.modified ? `${size(w.size)}, saved ${when(w.modified)}` : "Created when the server starts")),
-        w.modified && h("button", { onclick: act(() => call("world_backup", { name, world: w.name })) }, "Back up"),
+        more(w.name, w.modified && h("button", { onclick: act(() => call("world_backup", { name, world: w.name })) }, "Back up"),
         w.modified && h("button", { onclick: () => download(`${S.info.home}/${name}/${w.name}`) }, "Download"),
         w.active ? w.modified && h("button.danger", { onclick: act(() => resetWorld(name, d.seed)) }, "Reset") : [h("button", { onclick: act(async () => { if (await sure(`Use ${w.name}?`, `${name} will load this world. The current one stays in the list.${willStop(name)}`, "Use this world", false)) await call("world_activate", { name, world: w.name }); }) }, "Use"),
-          h("button.danger", { onclick: act(async () => { if (!await sure(`Delete ${w.name}?`, "It moves to the trash in Storage, where you can restore it.", "Delete")) return; await call("world_delete", { name, world: w.name }); load(); }) }, "Delete")])))),
+          h("button.danger", { onclick: act(async () => { if (!await sure(`Delete ${w.name}?`, "It moves to the trash in Storage, where you can restore it.", "Delete")) return; await call("world_delete", { name, world: w.name }); load(); }) }, "Delete")]))))),
       h("section", {}, h("h2", {}, "Backups"), d.backups.length ? h("div.list", {}, d.backups.map(b => h("div.item", {}, h("div.grow", {}, h("b", {}, when(b.time)), h("p.small.soft.cut", {}, `${size(b.size)}, ${b.kind === "auto" ? "made automatically before a change" : b.file}`)),
-        h("button", { onclick: act(async () => { if (await sure("Restore this backup?", `The world from ${when(b.time)} replaces the current one, which is backed up first.${willStop(name)}`, "Restore")) await call("world_restore", { name, path: b.path }); }) }, "Restore"),
+        more("Backup from " + when(b.time), h("button", { onclick: act(async () => { if (await sure("Restore this backup?", `The world from ${when(b.time)} replaces the current one, which is backed up first.${willStop(name)}`, "Restore")) await call("world_restore", { name, path: b.path }); }) }, "Restore"),
         h("button", { onclick: () => download(b.path) }, "Download"),
-        h("button.danger", { onclick: act(async () => { if (!await sure("Delete this backup?", "It moves to the trash in Storage.", "Delete")) return; await call("trash", { paths: [b.path] }); load(); }) }, "Delete")))) : h("p.soft", {}, "No backups yet. Resetting a world makes one automatically and keeps the last three.")));
+        h("button.danger", { onclick: act(async () => { if (!await sure("Delete this backup?", "It moves to the trash in Storage.", "Delete")) return; await call("trash", { paths: [b.path] }); load(); }) }, "Delete"))))) : h("p.soft", {}, "No backups yet. Resetting a world makes one automatically and keeps the last three.")));
   }
   async function addMap() {
     const [f] = await pick(".zip"); if (!f) return;
@@ -722,7 +732,7 @@ function tabDatapacks(box, name) {
     box.replaceChildren(h("div.head", {}, h("div.grow", {}, h("h2", {}, "Datapacks"), h("p.small.soft", {}, `In the world ${d.world}. Changes apply right away while the server runs. World generation packs need a new world.`)), h("button.go", { onclick: act(async () => add(await pick(".zip", true))) }, "Add datapacks (.zip)")), find.el,
       d.packs.length ? h("div.list", {}, d.packs.map(p => h("div.item", {}, toggle(p.enabled, "Enable " + p.name, async on => { ok(await call("datapack_toggle", { name, pack_name: p.name, enabled: on })); load(); }),
         h("div.grow" + (p.enabled ? "" : ".soft"), {}, h("b", {}, p.name.replace(/\.zip$/, "")), h("p.small.soft", {}, p.broken ? h("span.bad", {}, "Broken: pack.mcmeta can't be read") : p.info || size(p.size))),
-        h("button.danger", { onclick: act(async () => { if (!await sure(`Delete ${p.name}?`, "It moves to the trash in Storage.", "Delete")) return; ok(await call("datapack_delete", { name, pack_name: p.name, enabled: p.enabled })); load(); }) }, "Delete")))) : h("p.empty", {}, "No datapacks in this world. Search for one by name, or drop .zip files here."));
+        more(p.name, h("button.danger", { onclick: act(async () => { if (!await sure(`Delete ${p.name}?`, "It moves to the trash in Storage.", "Delete")) return; ok(await call("datapack_delete", { name, pack_name: p.name, enabled: p.enabled })); load(); }) }, "Delete"))))) : h("p.empty", {}, "No datapacks in this world. Search for one by name, or " + (PHONE ? "add .zip files." : "drop .zip files here.")));
   }
   return { done: () => { load(); find.again(); } };
 }
@@ -736,8 +746,8 @@ function tabPlugins(box, name) {
       dirty && h("div.note.row", { style: "margin-bottom:14px" }, h("span.grow", {}, "Restart the server to apply your changes."), h("button", { onclick: ev => { dirty = false; restart(server(name))(ev); load(); } }, "Restart")),
       l.length ? h("div.list", {}, l.map(p => h("div.item", {}, toggle(p.enabled, "Enable " + p.title, async on => { await call("plugin_toggle", { name, folder: p.folder, file: p.file, enabled: on }); touched(); }),
         h("div.grow" + (p.enabled ? "" : ".soft"), {}, h("b", {}, p.title), " ", h("span.soft.small", {}, p.version), h("p.small.soft.cut", {}, p.broken ? h("span.bad", {}, "Not a readable plugin") : p.info || p.file)),
-        !p.broken && (base.has(p.title.toLowerCase()) ? h("a.tag", { href: "#/base", title: "Open the base plugins" }, "In base") : h("button.flat", { title: "Keep a copy that you can add to any server", onclick: act(async () => { ok(await call("base_add", { name, files: [p.file] })); load(); }) }, "Add to base")),
-        h("button.danger", { onclick: act(async () => { if (!await sure(`Delete ${p.title}?`, "The .jar moves to the trash. The plugin's settings folder stays.", "Delete")) return; await call("plugin_delete", { name, folder: p.folder, file: p.file }); touched(); }) }, "Delete")))) : h("p.empty", {}, "No plugins yet. Search for one by name, or drop .jar files here.")].filter(Boolean));
+        more(p.title, !p.broken && (base.has(p.title.toLowerCase()) ? h("a.tag", { href: "#/base", title: "Open the base plugins" }, "In base") : h("button.flat", { title: "Keep a copy that you can add to any server", onclick: act(async () => { ok(await call("base_add", { name, files: [p.file] })); load(); }) }, "Add to base")),
+        h("button.danger", { onclick: act(async () => { if (!await sure(`Delete ${p.title}?`, "The .jar moves to the trash. The plugin's settings folder stays.", "Delete")) return; await call("plugin_delete", { name, folder: p.folder, file: p.file }); touched(); }) }, "Delete"))))) : h("p.empty", {}, "No plugins yet. Search for one by name, or " + (PHONE ? "add .jar files." : "drop .jar files here."))].filter(Boolean));
   }
   return { done: j => { if (/Restart the server to use it$/.test(j.text || "")) dirty = true; load(); find.again(); } };
 }
@@ -781,7 +791,7 @@ function showReport(j) {
   dialog(j.text.replace(/\. Restart the server to use it$/, "").replace(/^.*its world\. /, ""), [part("Not added", bad, "bad"), part("Check these", look, "warn"), part("Fine", fine, "soft")], { confirm: "OK", cancel: "" });
 }
 function pageBase() {
-  const box = h("div", {}), load = () => call("base_list").then(draw).catch(oops); $("main").append(h("div.page", {}, box)); load();
+  const box = h("div", {}), load = () => call("base_list").then(draw).catch(oops); $("main").append(PHONE ? h("header.bar", {}, Phone.bar("Base plugins", "For any server", "#/servers")) : "", h("div.page", {}, box)); load();
   const add = async files => { for (const f of files) { try { await call("base_upload", { path: await upload(f), filename: f.name }); ok(f.name + " was added"); } catch (e) { oops(new Fail(`${f.name}: ${e.message}`)); } } load(); };
   dropzone(box, add);
   const take = act(async () => {
@@ -792,10 +802,10 @@ function pageBase() {
     ok(await call("base_add", { name: from.value, files: list.files() })); load();
   });
   function draw(l) {
-    box.replaceChildren(h("div.head", {}, h("h1", {}, "Base plugins"), S.status?.servers.length ? h("button", { onclick: take }, "Add from a server") : [], h("button.go", { onclick: act(async () => add(await pick(".jar", true))) }, "Add plugins (.jar)")),
+    box.replaceChildren(h("div.head", {}, !PHONE && h("h1", {}, "Base plugins"), S.status?.servers.length ? h("button", { onclick: take }, "Add from a server") : [], h("button.go", { onclick: act(async () => add(await pick(".jar", true))) }, "Add plugins (.jar)")),
       h("p.soft", { style: "margin-bottom:14px;max-width:70ch" }, "Plugins you want on every server, whatever its Minecraft version. Add them on a server's Plugins tab with Copy plugins, or when you create a server. The app finds the version of each plugin that fits."),
       l.length ? h("div.list", {}, l.map(p => h("div.item", {}, h("div.grow", {}, h("b", {}, p.title), " ", h("span.soft.small", {}, p.version), p.site && [" ", h("span.tag", {}, p.site)], h("p.small.soft.cut", {}, p.info || p.file)),
-        h("button.danger", { onclick: act(async () => { if (!await sure(`Remove ${p.title} from the base?`, "Servers that have it keep it.", "Remove")) return; await call("base_remove", { file: p.file }); load(); }) }, "Remove")))) : h("p.empty", {}, "No base plugins yet. Add them from a server, or drop .jar files here."));
+        h("button.danger", { onclick: act(async () => { if (!await sure(`Remove ${p.title} from the base?`, "Servers that have it keep it.", "Remove")) return; await call("base_remove", { file: p.file }); load(); }) }, "Remove")))) : h("p.empty", {}, "No base plugins yet. Add them from a server, or " + (PHONE ? "from .jar files." : "drop .jar files here.")));
   }
   return { done: load };
 }
@@ -876,23 +886,24 @@ function pageFiles(path) {
     const its = data.items.sort((a, b) => b.dir - a.dir || (sort[0] === "name" ? a.name.localeCompare(b.name, undefined, { numeric: true }) : a[sort[0]] - b[sort[0]]) * sort[1]), hid = box.hid, list = its.filter(i => hid || !i.name.startsWith("."));
     const parts = path.split("/").filter(Boolean), th = (k, t, c = "") => h("th" + c, {}, h("button.flat", { style: "padding:0;min-height:0;font-weight:550", onclick: () => { sort = [k, sort[0] === k ? -sort[1] : k === "name" ? 1 : -1]; draw(); } }, t + (sort[0] === k ? (sort[1] > 0 ? " ↑" : " ↓") : ""))), sel = () => [...chosen].map(n => P(path, n));
     const bar = h("div.row.wrap", { style: "min-height:42px;margin:8px 0" });
-    const tools = () => bar.replaceChildren(...[!chosen.size ? [data.writable && h("button.go", { onclick: act(async () => add(await pick("", true))) }, "Upload"), data.writable && h("button", { onclick: act(async () => { const n = h("input", { required: true }); if (await dialog("New folder", field("Name", n), { confirm: "Create" })) { await call("mkdir", { path, name: n.value.trim() }); load(); } }) }, "New folder"),
+    const tools = () => bar.replaceChildren(...items()), items = () => [!chosen.size ? [data.writable && h("button.go", { onclick: act(async () => add(await pick("", true))) }, "Upload"), data.writable && h("button", { onclick: act(async () => { const n = h("input", { required: true }); if (await dialog("New folder", field("Name", n), { confirm: "Create" })) { await call("mkdir", { path, name: n.value.trim() }); load(); } }) }, "New folder"),
         h("label.c", { style: "margin-left:auto" }, h("input", { type: "checkbox", checked: !!hid, onchange: e => { box.hid = e.target.checked; draw(); } }), "Show hidden files")]
       : [h("b", {}, `${chosen.size} selected`), h("button", { onclick: () => sel().forEach((p, i) => setTimeout(download, i * 700, p)) }, "Download"),
         chosen.size === 1 && h("button", { onclick: act(async () => { const [o] = chosen, n = h("input", { value: o, required: true }); if (await dialog("Rename", field("New name", n), { confirm: "Rename" }) && n.value.trim() !== o) { await call("rename", { path: P(path, o), name: n.value.trim() }); load(); } }) }, "Rename"),
         chosen.size === 1 && /\.zip$/i.test([...chosen][0]) && h("button", { onclick: act(() => call("extract", { path: sel()[0] })) }, "Unzip"),
         h("button", { onclick: act(async () => { const to = await folder(path); if (to) { await call("move", { paths: sel(), to }); load(); } }) }, "Move"),
         chosen.size === 1 && data.items.find(i => i.name === [...chosen][0])?.dir && h("button", { onclick: act(async () => ok(`${[...chosen][0]}: ${size(await call("size", { path: sel()[0] }))}`)) }, "Folder size"),
-        h("button.danger", { onclick: act(async () => { if (!await sure(chosen.size === 1 ? `Delete ${[...chosen][0]}?` : `Delete ${chosen.size} items?`, "They move to the trash, where you can restore them.", "Delete")) return; try { await call("trash", { paths: sel() }); } finally { load(); } }) }, "Delete")]].flat().filter(Boolean));
+        h("button.danger", { onclick: act(async () => { if (!await sure(chosen.size === 1 ? `Delete ${[...chosen][0]}?` : `Delete ${chosen.size} items?`, "They move to the trash, where you can restore them.", "Delete")) return; try { await call("trash", { paths: sel() }); } finally { load(); } }) }, "Delete")]].flat().filter(Boolean);
+    const dots = i => h("button.flat.dots", { "aria-label": "More for " + i.name, onclick: () => { chosen.clear(); chosen.add(i.name); Phone.sheet(i.name, items().slice(1)); } }, glyph("more"));
     tools();
-    box.replaceChildren(h("div.head", {}, h("h1", {}, "Storage"), h("a.btn", { href: "#/files/cleanup" }, "Free up space"), h("a.btn", { href: "#/files/trash" }, "Trash")),
-      h("div.shortcuts", {}, spots.map(([t, p]) => h("button" + (p === path ? ".go" : ""), { onclick: () => open(p) }, t)), h("select", { "aria-label": "Server folders", style: "width:auto", onchange: e => e.target.value && open(e.target.value) }, h("option", { value: "" }, "Server folders"),
+    box.replaceChildren(h("div.head", {}, h("h1", {}, "Storage"), !PHONE && h("a.btn", { href: "#/files/cleanup" }, "Free up space"), h("a.btn", { href: "#/files/trash" }, "Trash")),
+      h("div.shortcuts", {}, spots.filter(x => !PHONE || x[0] !== "Home folder").map(([t, p]) => h("button" + (p === path ? PHONE ? ".on" : ".go" : ""), { onclick: () => open(p) }, PHONE && glyph({ "My files": "file", Backups: "clock" }[t] || "laptop"), t)), PHONE && h("a.btn", { href: "#/files/cleanup" }, glyph("clean"), "Free up space"), h("select", { "aria-label": "Server folders", style: "width:auto", onchange: e => e.target.value && open(e.target.value) }, h("option", { value: "" }, "Server folders"),
         (S.status?.servers || []).map(s => h("optgroup", { label: s.name }, [["", "Everything"], ["/" + s.level, "World"], ["/plugins", "Plugins"], [`/${s.level}/datapacks`, "Datapacks"], ["/logs", "Logs"]].map(([d, t]) => h("option", { value: `${H}/${s.name}${d}`, selected: path === `${H}/${s.name}${d}` }, `${s.name}: ${t}`)))))),
       h("div.crumbs", {}, h("button.flat", { onclick: () => open("/") }, "Laptop"), parts.map((p, i) => ["/", h("button.flat", { onclick: () => open("/" + parts.slice(0, i + 1).join("/")) }, p)])), bar,
       list.length ? h("table.files", {}, h("thead", {}, h("tr", {}, h("th", {}, h("input", { type: "checkbox", "aria-label": "Select all", onchange: e => { list.forEach(i => e.target.checked ? chosen.add(i.name) : chosen.delete(i.name)); box.querySelectorAll("tbody input").forEach(c => c.checked = e.target.checked); tools(); } })), th("name", "Name"), th("size", "Size", ".r"), th("time", "Changed", ".hide"))),
         h("tbody", {}, list.map(i => { const go1 = act(async () => { const p = P(path, i.name); if (i.dir) open(p); else if (TEXT.test(i.name)) await edit(p, load); else download(p); });
-          return h("tr", {}, h("td", {}, h("input", { type: "checkbox", "aria-label": "Select " + i.name, onchange: e => { e.target.checked ? chosen.add(i.name) : chosen.delete(i.name); tools(); } })), h("td.n" + (i.dir ? ".d" : ""), { tabIndex: 0, title: i.dir ? "Open" : TEXT.test(i.name) ? "Edit" : "Download", onclick: go1, onkeydown: e => e.key === "Enter" && go1(e) }, ICON(i.dir), i.name), h("td.r.num.soft", { style: "white-space:nowrap" }, i.dir ? "" : size(i.size)), h("td.soft.num.hide", { style: "white-space:nowrap" }, when(i.time))); })))
-        : h("p.empty", {}, path === S.info.files ? "This is your own space on the laptop. Drop files here to keep them." : "This folder is empty."));
+          return h("tr", {}, h("td", {}, PHONE ? dots(i) : h("input", { type: "checkbox", "aria-label": "Select " + i.name, onchange: e => { e.target.checked ? chosen.add(i.name) : chosen.delete(i.name); tools(); } })), h("td.n" + (i.dir ? ".d" : ""), { tabIndex: 0, title: i.dir ? "Open" : TEXT.test(i.name) ? "Edit" : "Download", onclick: go1, onkeydown: e => e.key === "Enter" && go1(e) }, ICON(i.dir), PHONE ? h("span", {}, i.name, h("span.small.soft.num", {}, `${i.dir ? "" : size(i.size) + ", "}${when(i.time)}`)) : i.name), h("td.r.num.soft", { style: "white-space:nowrap" }, i.dir ? "" : size(i.size)), h("td.soft.num.hide", { style: "white-space:nowrap" }, when(i.time))); })))
+        : h("p.empty", {}, path === S.info.files ? `This is your own space on the laptop. ${PHONE ? "Upload" : "Drop"} files here to keep them.` : "This folder is empty."));
   }
   load(); return { done: load };
 }
@@ -920,17 +931,17 @@ function pageTerminal() {
   const m = $("main"), box = h("div", { id: "term" });
   const open = () => {
     T?.ws.close(); T?.term.dispose();
-    const term = new Terminal({ fontFamily: 'Cascadia Mono, Consolas, "DejaVu Sans Mono", monospace', fontSize: 14, cursorBlink: true, scrollback: 8000, theme: { background: "#0e141a", foreground: "#d5dee6", cursor: "#7fb8d8", selectionBackground: "#3a5268" } }), fit = new FitAddon.FitAddon(), el = h("div", { style: "height:100%" });
+    const term = new Terminal({ fontFamily: 'Cascadia Mono, Consolas, "DejaVu Sans Mono", monospace', fontSize: PHONE ? 12 : 14, cursorBlink: true, scrollback: 8000, theme: { background: "#0e141a", foreground: "#d5dee6", cursor: "#7fb8d8", selectionBackground: "#3a5268" } }), fit = new FitAddon.FitAddon(), el = h("div", { style: "height:100%" });
     term.loadAddon(fit); const w = new WebSocket(`ws://${location.host}/api/terminal`); w.binaryType = "arraybuffer"; T = { term, fit, ws: w, el, dead: false };
     const me = T, enc = new TextEncoder(), sz = () => w.readyState === 1 && w.send(JSON.stringify({ cols: term.cols, rows: term.rows }));
-    w.onopen = sz; w.onmessage = e => term.write(new Uint8Array(e.data)); term.onResize(sz); term.onData(d => w.readyState === 1 && w.send(enc.encode(d)));
+    w.onopen = sz; w.onmessage = e => term.write(new Uint8Array(e.data)); term.onResize(sz); term.onData(d => w.readyState === 1 && w.send(enc.encode(PHONE ? Phone.typed(d) : d)));
     w.onclose = () => { if (me === T) { me.dead = true; term.write("\r\n\x1b[90mSession ended. Press New session.\x1b[0m\r\n"); } };
     term.attachCustomKeyEventHandler(e => { if (e.type !== "keydown" || !e.ctrlKey || e.altKey) return true; const k = e.code;
       if (k === "KeyC" && (e.shiftKey || term.hasSelection())) { navigator.clipboard.writeText(term.getSelection()); term.clearSelection(); e.preventDefault(); return false; }
       if (k === "KeyV") return false; return true; });
     box.replaceChildren(el); term.open(el); fit.fit(); term.focus();
   };
-  m.append(h("div.page.full", {}, h("div.row", { style: "padding:10px 18px" }, h("h2.grow", {}, `Terminal on ${S.status?.system.host || S.host}`), h("span.small.soft", {}, "Select and press Ctrl+C to copy, Ctrl+V to paste"), h("button", { onclick: open }, "New session")), box));
+  m.append(h("div.page.full", {}, PHONE ? h("div.head", {}, h("h1", {}, "Terminal"), h("button", { onclick: open }, "New session")) : h("div.row", { style: "padding:10px 18px" }, h("h2.grow", {}, `Terminal on ${S.status?.system.host || S.host}`), h("span.small.soft", {}, "Select and press Ctrl+C to copy, Ctrl+V to paste"), h("button", { onclick: open }, "New session")), box, PHONE && Phone.keys()));
   if (T && !T.dead) { box.append(T.el); T.fit.fit(); T.term.focus(); } else open();
   const ro = new ResizeObserver(() => T?.fit.fit()); ro.observe(box); return { leave: () => ro.disconnect() };
 }
@@ -962,14 +973,14 @@ function offerUpdate() {
   const r = U.release; if (!r || $("dialog.update")) return; U.asked = r.version;
   const bar = h("i", {}), note = h("div", { role: "status" }), later = h("button", { type: "button", onclick: () => d.close() }, "Later"), now = h("button.go", { type: "button" }, "Update now");
   const d = h("dialog.update", {}, h("form", { method: "dialog" }, h("h2", {}, `Version ${r.version} is available`), h("div.what", {}, notes(r.notes)),
-    h("p.small.soft", {}, `You have ${U.version}. The app downloads ${size(r.size)} and reopens in this window.`), note, h("div.row", {}, later, now)));
+    h("p.small.soft", {}, `You have ${U.version}. The app downloads ${size(r.size)}${PHONE ? ", then Android asks you to confirm" : " and reopens in this window"}.`), note, h("div.row", {}, later, now)));
   let working = false;
   now.onclick = async () => {
     working = now.disabled = later.disabled = true;
     const text = h("p", {}, "Downloading");
     note.replaceChildren(text, h("span.bar", {}, bar)); bar.style.width = "0";
-    U.progress = p => { bar.style.width = Math.round(p * 100) + "%"; if (p >= 1) text.textContent = "Starting the new version"; };
-    try { const x = await post("/api/update"); text.textContent = "Opening the new version"; location.replace(x.url + location.hash); }
+    U.progress = p => { bar.style.width = Math.round(p * 100) + "%"; if (p >= 1) text.textContent = PHONE ? "Checking the file" : "Starting the new version"; };
+    try { const x = await post("/api/update"); if (x.file) { text.textContent = "Android is installing it"; await new Promise((res, rej) => { Phone.installed = m => m ? rej(new Fail(m)) : res(); Phone.app("install"); }); return d.close(); } text.textContent = "Opening the new version"; location.replace(x.url + location.hash); }
     catch (e) {
       note.replaceChildren(h("div.note.err", { role: "alert" }, h("p", {}, e.message), e.detail && h("details", {}, h("summary", {}, "Details"), h("code", {}, e.detail)),
         h("p", {}, h("a", { href: r.page, target: "_blank", rel: "noreferrer" }, "Download it from GitHub instead"))));
@@ -986,6 +997,6 @@ setInterval(checkUpdate, 6 * 3600e3);
 (async () => {
   listen();
   const st = await fetch("/api/state").then(r => r.json()).catch(() => ({}));
-  if (st.info) { S.info = st.info; S.host = st.host; frame(); route(); refresh(); } else await login();
+  if (st.info) { S.info = st.info; S.host = st.host; frame(); route(); refresh(); if (PHONE) Phone.register().catch(() => { }); } else await login();
   checkUpdate();
 })();

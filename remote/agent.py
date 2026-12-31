@@ -1,5 +1,5 @@
 # Runs on the server over SSH. One JSON request per line in, one JSON message per line out.
-import base64, collections, datetime as dt, gzip, hashlib, http.client, json, os, re, shutil, signal, socket
+import base64, collections, datetime as dt, fcntl, gzip, hashlib, hmac, http.client, json, os, re, shutil, signal, socket
 import struct, subprocess, sys, tarfile, threading, time, traceback, uuid, zipfile
 import urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -1241,6 +1241,345 @@ def status():
         servers.append(s)
     return {"servers": servers, "system": system(), "jobs": [j.info for j in list(jobs.values())],
             "home": str(HOME)}
+
+
+# ---------------------------------------------------------------- notifications on the phone
+# A copy of this file stays on the laptop and runs as "agent.py notify". It watches the servers without ever
+# connecting to them, and sends through Google's Firebase, which can wake a sleeping phone. The text is
+# encrypted with a key that only the laptop and the phone have.
+PUSH, PUSH_CODE, PUSH_LOCK = DATA / "push.json", DATA / "agent.py", DATA / "notify.lock"
+KINDS = ("paused", "sleep", "woke", "battery", "charger")
+FCM = os.environ.get("MCPANEL_FCM", "https://fcm.googleapis.com")
+FCM_TOKEN = os.environ.get("MCPANEL_FCM_TOKEN", "https://oauth2.googleapis.com/token")
+push_lock = threading.Lock()
+
+
+def push_conf():
+    return read_json(PUSH, {})
+
+
+def push_save(c):
+    PUSH.touch(mode=0o600)
+    write_atomic(PUSH, json.dumps(c))
+
+
+def b64u(b):
+    return base64.urlsafe_b64encode(b).decode().rstrip("=")
+
+
+def der(b, i=0):
+    """One DER element at i: (its content, where the next one begins)."""
+    n, i = b[i + 1], i + 2
+    if n & 128:
+        k = n & 127
+        n, i = int.from_bytes(b[i:i + k], "big"), i + k
+    return b[i:i + n], i + n
+
+
+def rsa_key(pem):
+    """(modulus, private exponent) of a PKCS#8 key, the form Google hands out."""
+    b, _ = der(base64.b64decode("".join(x for x in pem.split("\n") if x and "-----" not in x)))
+    _, i = der(b)
+    _, i = der(b, i)
+    b, _ = der(der(b, i)[0])
+    nums, i = [], 0
+    while len(nums) < 4:
+        n, i = der(b, i)
+        nums.append(int.from_bytes(n, "big"))
+    return nums[1], nums[3]
+
+
+def rs256(pem, data):
+    n, d = rsa_key(pem)
+    size = (n.bit_length() + 7) // 8
+    tail = bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(data).digest()
+    return pow(int.from_bytes(b"\0\1" + b"\xff" * (size - len(tail) - 3) + b"\0" + tail, "big"), d, n).to_bytes(size, "big")
+
+
+def seal(key, text):
+    """Nonce, text XOR HMAC(nonce, counter), and an HMAC over both. The app's Seal.java opens it."""
+    mac = lambda k, m: hmac.new(k, m, hashlib.sha256).digest()
+    enc, auth, nonce, data = mac(key, b"encrypt"), mac(key, b"authenticate"), os.urandom(16), text.encode()
+    pad = b"".join(mac(enc, nonce + i.to_bytes(4, "big")) for i in range(len(data) // 32 + 1))
+    out = nonce + bytes(x ^ y for x, y in zip(data, pad))
+    return base64.b64encode(out + mac(auth, out)).decode()
+
+
+def web(url, body, headers):
+    with urllib.request.urlopen(urllib.request.Request(url, body, headers), timeout=20) as r:
+        return json.loads(r.read())
+
+
+push_token = [None, 0, ""]
+
+
+def push_auth(acc):
+    if push_token[2] != acc["client_email"] or time.time() > push_token[1]:
+        now = int(time.time())
+        part = lambda x: b64u(json.dumps(x).encode())
+        jwt = part({"alg": "RS256", "typ": "JWT"}) + "." + part({
+            "iss": acc["client_email"], "scope": "https://www.googleapis.com/auth/firebase.messaging",
+            "aud": "https://oauth2.googleapis.com/token", "iat": now, "exp": now + 3600})
+        jwt += "." + b64u(rs256(acc["private_key"], jwt.encode()))
+        t = web(FCM_TOKEN, urllib.parse.urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                                                   "assertion": jwt}).encode(), {})
+        push_token[:] = [t["access_token"], now + min(3000, t.get("expires_in", 3600) - 300), acc["client_email"]]
+    return push_token[0]
+
+
+def push_send(msg):
+    """Send to every phone. Raises OSError without internet; forgets phones where the app is gone."""
+    c = push_conf()
+    if not c.get("devices"):
+        return 0
+    head = {"Authorization": "Bearer " + push_auth(c["account"]), "Content-Type": "application/json"}
+    body, sent, gone = seal(base64.b64decode(c["key"]), json.dumps(msg)), 0, []
+    for token in c["devices"]:
+        try:
+            web(f"{FCM}/v1/projects/{c['account']['project_id']}/messages:send", json.dumps({"message": {
+                "token": token, "data": {"m": body}, "android": {"priority": "HIGH", "ttl": "3600s"}}}).encode(), head)
+            sent += 1
+        except urllib.error.HTTPError as e:
+            if e.code == 404:                        # UNREGISTERED: the app was removed or got a new address
+                gone.append(token)
+            elif e.code != 400:
+                raise
+    if gone:
+        with push_lock:
+            c = push_conf()
+            c["devices"] = {t: n for t, n in c.get("devices", {}).items() if t not in gone}
+            push_save(c)
+    return sent
+
+
+def push_get():
+    c = push_conf()
+    if not c.get("account"):
+        return {"ready": False}
+    return {"ready": True, "app": c["app"], "key": c["key"], "project": c["account"]["project_id"],
+            "kinds": {k: c.get("kinds", {}).get(k, True) for k in KINDS}, "devices": len(c.get("devices", {}))}
+
+
+def push_setup(paths):
+    """Take the two files from the Firebase website, in any order."""
+    acc = app = None
+    for p in paths:
+        p = Path(p)
+        if p.parent != TMP:
+            raise Err("Invalid file")
+        f = read_json(p, {})
+        p.unlink(missing_ok=True)
+        if not isinstance(f, dict):
+            continue
+        if f.get("type") == "service_account" and f.get("private_key") and f.get("client_email"):
+            acc = {k: f.get(k) for k in ("project_id", "client_email", "private_key")}
+        for cl in f.get("client") or []:
+            info = cl.get("client_info", {})
+            if info.get("android_client_info", {}).get("package_name") == "app.serverpanel":
+                app = {"appId": info["mobilesdk_app_id"], "apiKey": cl["api_key"][0]["current_key"],
+                       "projectId": f["project_info"]["project_id"], "senderId": f["project_info"]["project_number"]}
+        if f.get("client") and not app:
+            raise Err("google-services.json is for another app. Add an Android app called app.serverpanel in Firebase")
+    if not acc or not app:
+        raise Err("These are not the files from Firebase. Choose google-services.json and the private key file"
+                  if not (acc or app) else "Choose both files together. " +
+                  ("google-services.json" if acc else "The private key file") + " is missing")
+    if acc["project_id"] != app["projectId"]:
+        raise Err("The two files are from different Firebase projects")
+    try:
+        rs256(acc["private_key"], b"")
+    except (ValueError, IndexError):
+        raise Err("The private key file is damaged. Create a new one")
+    with push_lock:
+        old = push_conf()
+        push_save({"account": acc, "app": app, "key": old.get("key") or base64.b64encode(os.urandom(32)).decode(),
+                   "kinds": old.get("kinds", {}), "devices": {}})
+    notify_start()
+    return push_get()
+
+
+def push_kinds(kinds):
+    with push_lock:
+        c = push_conf()
+        c["kinds"] = {k: bool(kinds.get(k, True)) for k in KINDS}
+        push_save(c)
+
+
+def push_device(token, name="", old=""):
+    with push_lock:
+        c = push_conf()
+        if not c.get("account"):
+            raise Err("Notifications are not set up")
+        c.setdefault("devices", {}).pop(old, None)
+        c["devices"][token] = name
+        push_save(c)
+
+
+def push_test():
+    try:
+        n = push_send({"kind": "test", "title": "Notifications work", "text": "The laptop can reach this phone.", "at": time.time()})
+    except urllib.error.HTTPError as e:
+        raise Err(f"Google refused the message ({e.code}): {e.read(300).decode(errors='replace')}")
+    except OSError as e:
+        raise Err(f"The laptop could not reach Google: {e}")
+    if not n:
+        raise Err("No phone is registered yet. Allow notifications on the phone and try again")
+
+
+def push_off():
+    with push_lock:
+        PUSH.unlink(missing_ok=True)
+    notify_start()
+
+
+def notify_running():
+    """The watcher holds this lock for as long as it runs."""
+    try:
+        with open(PUSH_LOCK) as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def notify_start():
+    """Start the watcher, now and at every laptop start, or remove it when notifications are off."""
+    on = PUSH.exists()
+    src = BUNDLE.get("agent", "")
+    same = PUSH_CODE.exists() and PUSH_CODE.read_text(encoding="utf-8") == src
+    if on and src and not same:
+        write_atomic(PUSH_CODE, src)
+    lines, mine = cron_lines(), "@reboot python3 $HOME/.mcpanel/agent.py notify >/dev/null 2>&1 &"
+    rest = [x for x in lines if ".mcpanel/agent.py notify" not in x]
+    if lines != rest + [mine] * on:
+        subprocess.run(["crontab", "-"], input="".join(x + "\n" for x in rest + [mine] * on), capture_output=True, text=True)
+    if on and not notify_running():                  # a running one restarts itself when its file changes
+        subprocess.Popen([sys.executable, str(PUSH_CODE), "notify"], start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=clean_env(), cwd=HOME)
+
+
+class ServerNews:
+    """Turns what is seen of one server into the few things worth a notification."""
+
+    def __init__(self):
+        self.state = None                            # None until the first look, so a restart says nothing
+        self.played = False                          # someone was online since the last "paused"
+        self.empty_since = self.paused_at = None
+
+    def look(self, name, state, players, watched, now):
+        old, self.state, out = self.state, state, None
+        if old is None:
+            self.played = bool(players)
+            self.paused_at = now if state == "paused" else None
+        elif state == "paused" and old != "paused":
+            self.paused_at = now if self.paused_at is None else self.paused_at
+            if self.played:
+                out = ("paused", f"{name} is paused", "Nobody is online. It wakes up when someone joins.")
+                self.played = False
+        elif state == "sleeping" and old not in ("sleeping", "off"):
+            if self.paused_at is not None or self.empty_since is not None and now - self.empty_since > 300:
+                out = ("sleep", f"{name} went to sleep", "Nobody was online. It starts again when someone joins.")
+            self.paused_at, self.played = None, False
+        elif old == "sleeping" and state in ("starting", "running") and watched:
+            out = ("woke", f"{name} woke up", "Someone wants to join. It is starting.")
+        elif players and self.paused_at is not None:
+            out = ("woke", f"{name} woke up", f"{' and '.join(players[:2])}{' and others' if len(players) > 2 else ''} joined.")
+        if players:
+            self.played, self.paused_at, self.empty_since = True, None, None
+        elif self.empty_since is None and state == "running":
+            self.empty_since = now
+        if state in ("off", "sleeping"):
+            self.empty_since = None
+        return out
+
+
+class PowerNews:
+    def __init__(self):
+        self.on_battery, self.since, self.told, self.low = None, 0, False, 101
+
+    def look(self, b, now, extra=""):
+        if not b:
+            return None
+        on = b["state"] == "discharging"
+        if self.on_battery is None:
+            self.on_battery, self.told, self.low = on, on, min([x for x in (30, 15) if b["level"] <= x], default=101) if on else 101
+        elif on != self.on_battery:
+            self.on_battery, self.since, self.told, self.low = on, now, False, 101
+        if not on:
+            return None
+        left = f", about {hours(b['left'])} left" if b["left"] else ""
+        step = min([x for x in (30, 15) if b["level"] <= x], default=101)
+        if step < self.low:
+            self.low, self.told = step, True
+            return ("battery", f"Laptop battery is at {b['level']}%", f"On battery{left}.{extra}")
+        if not self.told and now - self.since >= 40:     # by then the reading has settled
+            self.told = True
+            return ("charger", "The laptop is on battery", f"The charger is unplugged. Battery at {b['level']}%{left}.")
+        return None
+
+
+def hours(s):
+    m = max(1, round(s / 300) * 5 if s >= 600 else round(s / 60))
+    return f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"
+
+
+def notify_main():
+    lock = open(PUSH_LOCK, "w")
+    for i in range(50):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        return
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    mine, news, power, queue, wait = PUSH_CODE.stat().st_mtime_ns, {}, PowerNews(), [], 0
+    seen, tick = {}, float(os.environ.get("MCPANEL_TICK", 5))
+    while PUSH.exists():
+        if PUSH_CODE.stat().st_mtime_ns != mine:     # a newer app put a newer copy here
+            os.set_inheritable(lock.fileno(), False)
+            os.execv(sys.executable, [sys.executable, str(PUSH_CODE), "notify"])
+        now, found = time.monotonic(), []
+        try:
+            run, (_, wdir), up, live = java_servers(), watcher(), [], ""
+            for sp in HOME.glob("*/server.properties"):
+                d = sp.parent.resolve()
+                pid, players = run.get(d), []
+                if not pid:
+                    state = "sleeping" if wdir == d else "off"
+                else:
+                    try:
+                        st = (d / "logs/latest.log").stat()
+                        key = (pid, st.st_ino, st.st_size)
+                    except OSError:
+                        key = (pid, 0, 0)
+                    if seen.get(d, (None,))[0] != key:   # read the log only when it has grown
+                        seen[d] = (key, log_state(d))
+                    players, native, ready = seen[d][1]
+                    state = "paused" if is_frozen(pid) or native and not players else "running" if ready else "starting"
+                    live = live or d.name
+                    if players:
+                        up.append(f" {d.name} is running with {len(players)} player{'s' * (len(players) != 1)}.")
+                found.append((d.name, news.setdefault(d, ServerNews()).look(sp.parent.name, state, players, wdir == d, now)))
+            found.append((live, power.look(battery(), now, "".join(up))))
+        except (OSError, ValueError):
+            pass                                     # a server folder changed at this moment
+        kinds = push_conf().get("kinds", {})
+        for name, n in found:
+            if n and kinds.get(n[0], True):
+                queue.append({"kind": n[0], "server": name, "title": n[1], "text": n[2], "at": time.time()})
+        queue = [m for m in queue if time.time() - m["at"] < 3600][-10:]
+        if queue and now >= wait:
+            try:
+                push_send(queue[0])
+                queue.pop(0)
+                continue
+            except (OSError, ValueError, KeyError, http.client.HTTPException):
+                wait = now + 30                      # no internet: keep it and try again
+        time.sleep(tick)
 
 
 # ---------------------------------------------------------------- worlds
@@ -2902,8 +3241,8 @@ def settings_set(name, changes):
     props_write(server_dir(name), changes)
 
 
-def init(idle, start):
-    BUNDLE.update(idle=idle, start=start)
+def init(idle, start, agent=""):
+    BUNDLE.update(idle=idle, start=start, agent=agent)
     for p in (TMP, TRASH, MYFILES, BACKUPS):
         p.mkdir(parents=True, exist_ok=True)
     DATA.chmod(0o700)
@@ -2912,6 +3251,8 @@ def init(idle, start):
             shutil.rmtree(p) if p.is_dir() else p.unlink()
     for p in HOME.glob("*/server.properties"):           # the sleep watcher also uses start.sh, at boot and on joins
         utf8_start(p.parent)
+    if PUSH.exists() and agent:
+        notify_start()
     return {"home": str(HOME), "files": str(MYFILES), "tmp": str(TMP), "user": os.environ.get("USER", "")}
 
 
@@ -2924,6 +3265,8 @@ METHODS = {
     "settings": lambda name: props_read(server_dir(name)), "settings_set": settings_set, "set_jar": set_jar,
     "saved_commands": lambda: conf_get().get("commands", []),
     "saved_commands_set": lambda commands: conf_set(commands=commands),
+    "push_get": push_get, "push_setup": push_setup, "push_kinds": push_kinds, "push_device": push_device,
+    "push_test": push_test, "push_off": push_off,
     "worlds": worlds, "world_reset": world_reset, "world_activate": world_activate, "world_delete": world_delete,
     "world_backup": world_backup, "world_restore": world_restore, "map_inspect": map_inspect, "map_import": map_import,
     "datapacks": datapacks, "datapack_toggle": datapack_toggle, "datapack_delete": datapack_delete,
@@ -2966,4 +3309,4 @@ def main():
         t.join()
 
 
-main()
+notify_main() if sys.argv[1:] == ["notify"] else main()

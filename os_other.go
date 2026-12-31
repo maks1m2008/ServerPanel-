@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !android
 
 package main
 
@@ -7,7 +7,11 @@ import (
 	"os/exec"
 )
 
-const canProtect = false
+const (
+	canProtect  = false
+	device      = "PC"
+	updateAsset = "ServerPanel.exe"
+)
 
 func protect([]byte) ([]byte, error)   { return nil, errors.New("not available") }
 func unprotect([]byte) ([]byte, error) { return nil, errors.New("not available") }

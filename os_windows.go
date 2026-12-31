@@ -8,7 +8,11 @@ import (
 	"unsafe"
 )
 
-const canProtect = true
+const (
+	canProtect  = true
+	device      = "PC"
+	updateAsset = "ServerPanel.exe"
+)
 
 type blob struct {
 	n uint32

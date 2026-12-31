@@ -138,9 +138,9 @@ func greetingError(got string, err error) *UserError {
 	switch {
 	case strings.Contains(got, "Not allowed at this time"), strings.Contains(got, "Exceeded MaxStartups"):
 		// OpenSSH 9.8 and newer block an address for a while after several failed sign-ins.
-		return &UserError{"blocked", "The server is refusing connections from this PC for now. This usually happens after several failed sign-ins. Wait a minute, check the username and password, then try again. After many failed sign-ins the wait can be up to 10 minutes.", detail}
+		return &UserError{"blocked", "The server is refusing connections from this " + device + " for now. This usually happens after several failed sign-ins. Wait a minute, check the username and password, then try again. After many failed sign-ins the wait can be up to 10 minutes.", detail}
 	case got == "" && !timeout:
-		return &UserError{"blocked", "The server closed the connection before sign-in. It may be blocking this PC for a while after failed sign-ins. Wait a minute and try again. If that does not help, check that this is the SSH port (usually 22).", detail}
+		return &UserError{"blocked", "The server closed the connection before sign-in. It may be blocking this " + device + " for a while after failed sign-ins. Wait a minute and try again. If that does not help, check that this is the SSH port (usually 22).", detail}
 	}
 	return &UserError{"ssh", "Something answers at this address, but it is not SSH. Check the port: SSH is usually 22, and 25565 is Minecraft.", detail}
 }
@@ -275,7 +275,7 @@ func (s *Session) startAgent() error {
 	}
 	fmt.Fprintln(s.stdin, base64.StdEncoding.EncodeToString(agentSrc))
 	go s.read(out)
-	r, err := s.Call("init", map[string]any{"idle": idleSrc, "start": startSrc}, 20*time.Second)
+	r, err := s.Call("init", map[string]any{"idle": idleSrc, "start": startSrc, "agent": string(agentSrc)}, 20*time.Second)
 	if err != nil {
 		return &UserError{"agent", "Connected, but the helper did not start. The server needs python3.", err.Error() + "\n" + errBuf.String()}
 	}
@@ -384,6 +384,21 @@ func (s *Session) keepAlive() {
 			s.Close()
 		}
 	}
+}
+
+// check closes the connection if the server does not answer soon, so that reconnecting can begin.
+// A phone that slept usually comes back with a dead one.
+func (s *Session) check(wait time.Duration) {
+	ok := make(chan bool, 1)
+	go func() { _, _, err := s.client.SendRequest("keepalive@openssh.com", true, nil); ok <- err == nil }()
+	select {
+	case good := <-ok:
+		if good {
+			return
+		}
+	case <-time.After(wait):
+	}
+	s.Close()
 }
 
 func (s *Session) Close() {
