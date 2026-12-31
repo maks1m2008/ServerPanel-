@@ -433,23 +433,37 @@ const itemName = i => { const p = i.potion && i.potion !== "water" ? " of " + ni
   return i.id === "potion" && i.potion === "water" ? "Water bottle" : nice(i.id) + p; };
 
 async function showInventory(name, player) {
-  const load = () => call("inventory", { name, player }), box = h("div.inv", {}), tip = h("div.tip", { role: "tooltip", hidden: true }), note = h("p.small.soft", {}), bar = h("i", {}), loading = h("div", { hidden: true }, h("p.small", {}, "Getting the item pictures from Mojang. This happens once, about 41 MB."), h("span.bar", { style: "margin-top:6px" }, bar));
+  const load = () => call("inventory", { name, player }), box = h("div.inv", {}), tip = h("div.tip", { role: "tooltip", hidden: true }), note = h("p.small.soft", {}), boxes = h("div.boxes", {}), bar = h("i", {}), loading = h("div", { hidden: true }, h("p.small", {}, "Getting the item pictures from Mojang. This happens once, about 41 MB."), h("span.bar", { style: "margin-top:6px" }, bar));
   let [v, st] = await Promise.all([load(), fetch("/api/icons").then(r => r.json())]); Object.assign(Icons, st);
 
   const digits = n => Icons.ready ? h("span.digits", { "aria-hidden": "true" }, [...String(n)].map(c => h("i", { style: `--c:${c}` }))) : h("b.digits", {}, n);
+  const holds = i => /(^|_)(bundle|shulker_box)$/.test(i.id) || i.inside?.length > 0;
+  // the slots of a shulker box as they are, or what a bundle holds in the order the game shows it
+  const contents = (i, make) => { const grid = !/bundle$/.test(i.id) && i.inside.every(x => x.slot >= 0 && x.slot < 27);
+    return h("div.cells" + (grid ? "" : ".few"), {}, grid ? [...Array(27).keys()].map(k => make(i.inside.find(x => x.slot === k))) : i.inside.map(make)); };
+  // Opened bundles and boxes, each inside the one before. A path is a slot, then places inside.
+  let path = [];
+  const lead = p => p.slice(1).reduce((i, k) => i?.inside?.[k], v.items.find(i => i.slot === p[0]));
+  function showOpen() {
+    while (path.length && !holds(lead(path) || {})) path.pop();
+    boxes.replaceChildren(...path.map((_, n) => { const p = path.slice(0, n + 1), i = lead(p);
+      return h("div.open", {}, h("div.head", {}, h("b", {}, i.name || itemName(i)), h("button", { type: "button", onclick: () => { path = path.slice(0, n); tip.hidden = true; showOpen(); } }, "Close")),
+        i.inside.length ? contents(i, x => slot(x, "", x && [...p, i.inside.indexOf(x)])) : h("p.small", {}, "Empty")); }));
+    boxes.lastElementChild?.scrollIntoView({ block: "nearest" });
+  }
   function hint(i, el) {
-    const more = i.inside.length - 5, wear = i.wear || Icons.wear[i.id];
+    const box = holds(i), pics = box && Icons.ready && i.inside.length, more = pics ? 0 : (i.inside?.length || 0) - 5, wear = i.wear || Icons.wear[i.id];
     tip.replaceChildren(h("p" + (Object.keys(i.ench).length ? ".magic" : ""), {}, i.name ? h("em", {}, i.name) : itemName(i)), ...[i.name && h("p.dim", {}, itemName(i)), Object.entries(i.ench).map(([k, l]) => h("p.dim", {}, `${nice(k)}${l === 1 && /^(mending|silk_touch|infinity|flame|channeling|multishot|aqua_affinity|binding_curse|vanishing_curse)$/.test(k) ? "" : " " + (ROMAN[l] || l)}`)),
-      i.potion.startsWith("long_") && h("p.dim", {}, "Lasts longer"), i.potion.startsWith("strong_") && h("p.dim", {}, "Level II"), i.inside.slice(0, 5).map(x => h("p", {}, `${x.name || itemName(x)} x${x.count}`)), more > 0 && h("p", {}, h("em", {}, `and ${more} more...`)), wear && i.damage > 0 && h("p", {}, `Durability: ${wear - i.damage} / ${wear}`)].flat().filter(Boolean));
+      i.potion.startsWith("long_") && h("p.dim", {}, "Lasts longer"), i.potion.startsWith("strong_") && h("p.dim", {}, "Level II"), pics ? contents(i, x => slot(x, "", null)) : (i.inside || []).slice(0, 5).map(x => h("p", {}, `${x.name || itemName(x)} x${x.count}`)), more > 0 && h("p", {}, h("em", {}, `and ${more} more...`)), box && h("p.dim", {}, i.inside.length ? "Click to open" : "Empty"), wear && i.damage > 0 && h("p", {}, `Durability: ${wear - i.damage} / ${wear}`)].flat().filter(Boolean));
     tip.hidden = false;
     const a = el.getBoundingClientRect(), t = tip.getBoundingClientRect(), wide = a.right + 6 + t.width > innerWidth - 4;
     tip.style.left = Math.max(4, wide ? innerWidth - t.width - 4 : a.right + 6) + "px"; tip.style.top = Math.max(4, Math.min(innerHeight - t.height - 4, wide ? a.top - t.height - 6 : a.top - 6)) + "px";
   }
-  function slot(i, empty) {
+  function slot(i, empty, at) {
     if (!i) return h("span.cell" + (empty && Icons.ready ? ".hint" : ""), empty && Icons.ready ? { style: `--p:url("${icon({ sprite: "container/slot/" + empty })}")` } : {});
     const q = { id: i.id, ...(i.potion && { potion: i.potion }), ...(i.color != null && { color: i.color }) }, wear = i.wear || Icons.wear[i.id], left = wear ? 1 - i.damage / wear : 1, words = () => h("span.words", {}, i.name || itemName(i));
     const shiny = Object.keys(i.ench).length > 0 || i.id === "enchanted_golden_apple" || i.id === "nether_star" || i.id === "experience_bottle" || i.id === "enchanted_book";
-    const el = h("button.cell", { type: "button", "aria-label": `${i.count > 1 ? i.count + " " : ""}${i.name || itemName(i)}${Object.entries(i.ench).map(([k, l]) => `, ${nice(k)} ${l}`).join("")}`, onpointerenter: () => hint(i, el), onfocus: () => hint(i, el), onclick: () => hint(i, el), onpointerleave: () => { tip.hidden = true; }, onblur: () => { tip.hidden = true; } });
+    const el = h("button.cell", { type: "button", "aria-label": `${i.count > 1 ? i.count + " " : ""}${i.name || itemName(i)}${Object.entries(i.ench).map(([k, l]) => `, ${nice(k)} ${l}`).join("")}`, onpointerenter: () => hint(i, el), onfocus: () => hint(i, el), onclick: () => { if (!at || !holds(i)) return hint(i, el); path = at; tip.hidden = true; showOpen(); }, onpointerleave: () => { tip.hidden = true; }, onblur: () => { tip.hidden = true; } });
     if (Icons.ready) {
       const src = icon(q), img = h("img", { alt: "", src, draggable: false, onload: () => img.classList.toggle("flat", img.naturalWidth < 64), onerror: () => { img.replaceWith(words()); el.querySelector(".glint")?.remove(); } });
       el.append(img); if (shiny) el.append(h("span.glint", { style: `--p:url("${src}")` }));
@@ -464,10 +478,11 @@ async function showInventory(name, player) {
   function draw() {
     const at = k => v.items.find(i => i.slot === k), life = Math.ceil(v.health), worn = k => at(k) || {};
     const fig = { figure: 1 }; for (const k of ["head", "chest", "legs", "feet"]) { fig[k] = worn(k).id || ""; if (worn(k).color != null) fig[k + "c"] = worn(k).color; }
-    box.replaceChildren(h("div.top", {}, h("div.worn", {}, ["head", "chest", "legs", "feet"].map(k => slot(at(k), WORN[k]))),
-      h("div.figure", {}, Icons.ready && h("img", { alt: "", src: icon(fig) })), h("div.off", {}, slot(at("offhand"), "shield")),
+    box.replaceChildren(h("div.top", {}, h("div.worn", {}, ["head", "chest", "legs", "feet"].map(k => slot(at(k), WORN[k], [k]))),
+      h("div.figure", {}, Icons.ready && h("img", { alt: "", src: icon(fig) })), h("div.off", {}, slot(at("offhand"), "shield", ["offhand"])),
       h("div.stats", {}, Icons.ready ? [row(life, "heart"), row(v.food, "food")] : [h("span", {}, `Health ${life} of 20`), h("span", {}, `Food ${v.food} of 20`)], h("span.lvl", {}, `Level ${v.level}`))),
-      h("div.cells", {}, [...Array(27).keys()].map(i => slot(at(i + 9)))), h("div.cells", {}, [...Array(9).keys()].map(i => slot(at(i)))));
+      h("div.cells", {}, [...Array(27).keys()].map(i => slot(at(i + 9), "", [i + 9]))), h("div.cells", {}, [...Array(9).keys()].map(i => slot(at(i), "", [i]))));
+    showOpen();
   }
   draw();
   const again = h("button", { type: "button", onclick: act(async () => { v = await load(); tip.hidden = true; draw(); }) }, "Refresh");
@@ -475,7 +490,7 @@ async function showInventory(name, player) {
     loading.hidden = false; Icons.progress = p => { bar.style.width = Math.round(p * 100) + "%"; };
     post("/api/icons").then(() => { Icons.ready = true; draw(); }).catch(e => { note.textContent = e.message + " Open the inventory again to retry."; }).finally(() => { loading.hidden = true; Icons.progress = null; });
   }
-  await dialog(player, h("div.invbox", {}, box, loading, note, h("div", {}, again), tip), { confirm: "Done", cancel: "" });
+  await dialog(player, h("div.invbox", {}, box, boxes, loading, note, h("div", {}, again), tip), { confirm: "Done", cancel: "" });
 }
 
 function lineEl(l) {

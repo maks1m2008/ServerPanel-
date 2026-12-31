@@ -6,6 +6,11 @@ The top section is shown in the app when it offers an update.
 
 - CPU, RAM, disk, battery and temperature are green, amber or red, depending on how high the load is or how low the battery is
 - The laptop's battery now shows whether it is charging, about how long it lasts at the current use, and when it will be full
+## 1.3.1
+
+- Point at a bundle or shulker box in an inventory to see pictures of everything inside. Click it to open it, also when it is inside another one
+- Bundles on servers older than 1.20.5 show what is inside
+- Leaving and coming back within a minute counts as one session in the playtime chart
 
 ## 1.3.0
 

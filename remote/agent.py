@@ -377,6 +377,21 @@ def log_events(path, date):
     return res
 
 
+SHORT = dt.timedelta(minutes=1)
+
+
+def joined_up(done):
+    """Someone who is back within a minute never really left: one session instead of two."""
+    res, at = [], {}
+    for p, a, b in sorted(done, key=lambda s: s[1]):
+        if p in at and a - res[at[p]][2] < SHORT:
+            res[at[p]][2] = max(b, res[at[p]][2])
+        else:
+            at[p] = len(res)
+            res.append([p, a, b])
+    return res
+
+
 def sessions(d, days):
     cut = dt.datetime.now() - dt.timedelta(days=days) if days else dt.datetime.min
     active, done, events, last = {}, [], [], None
@@ -410,7 +425,7 @@ def sessions(d, days):
     online = dict(active)
     if active:
         close(dt.datetime.now() if pid_of(d) else last)
-    return ([[p, max(a, cut).timestamp(), b.timestamp()] for p, a, b in done if b > cut and b > a],
+    return ([[p, max(a, cut).timestamp(), b.timestamp()] for p, a, b in joined_up(done) if b > cut and b > a],
             events, sorted(online))
 
 
@@ -618,7 +633,7 @@ def text_of(c):
     return COLOR.sub("", str(c))
 
 
-def item(x, slot, deep=True):
+def item(x, slot):
     old, new = x.get("tag") or {}, x.get("components") or {}
     short = lambda s: str(s).split(":")[-1]
     part = lambda k: new.get("minecraft:" + k)
@@ -639,10 +654,11 @@ def item(x, slot, deep=True):
     res = {"slot": slot, "id": short(x.get("id")), "count": x.get("count", x.get("Count", 1)),
            "name": text_of(called) if called else "", "ench": ench, "potion": short(potion or ""), "color": color,
            "damage": part("damage") or old.get("Damage") or 0, "wear": part("max_damage")}
-    if deep:                                             # what is in a shulker box or a bundle
-        box = [i.get("item") or {} for i in part("container") or [] if isinstance(i, dict)] + (part("bundle_contents") or []) \
-            + ((old.get("BlockEntityTag") or {}).get("Items") or [])
-        res["inside"] = [item(i, 0, False) for i in box if isinstance(i, dict) and i.get("id")]
+    # what is in a shulker box or a bundle, which can hold more bundles
+    box = [(i.get("slot"), i.get("item")) for i in part("container") or [] if isinstance(i, dict)] \
+        + list(enumerate(part("bundle_contents") or old.get("Items") or [])) \
+        + [(i.get("Slot"), i) for i in (old.get("BlockEntityTag") or {}).get("Items") or [] if isinstance(i, dict)]
+    res["inside"] = [item(i, k) for k, i in box if isinstance(i, dict) and i.get("id")]
     return res
 
 
