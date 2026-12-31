@@ -76,6 +76,11 @@ ok("a charger wiggled out for a moment says nothing", drain([(0, "charging", 80)
 ok("again after charging", len(drain([(0, "full", 100), (10, "discharging", 15), (20, "charging", 16), (30, "discharging", 15)])) == 2)
 ok("started while low: no old news", drain([(0, "discharging", 12), (100, "discharging", 11)]) == [])
 
+r = drain([(0, "charging", 80), (10, "discharging", 80), (60, "discharging", 79), (100, "charging", 79), (105, "charging", 79), (112, "charging", 79), (200, "full", 100)])
+ok("plugged in again: said once, when it has settled", [x[0] for x in r] == ["charger", "plugged"] and r[1][2] == "Battery at 79%, charging.", r)
+ok("plugged in for a moment says nothing", [x[0] for x in drain([(0, "discharging", 80), (10, "charging", 80), (15, "discharging", 80), (30, "discharging", 80)])] == [])
+ok("on the charger at the first look says nothing", drain([(0, "full", 100), (100, "full", 100)]) == [])
+
 # ---- setting up with made-up files
 A.TMP.mkdir(parents=True)
 pem = subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"], capture_output=True, text=True).stdout
@@ -141,7 +146,7 @@ A.push_device("phone3")
 codes.append(403)
 ok("a refusal is shown", "refused" in fails(A.push_test))
 A.push_kinds({"paused": False})
-ok("kinds can be turned off", A.push_get()["kinds"] == {"paused": False, "sleep": True, "woke": True, "battery": True, "charger": True})
+ok("kinds can be turned off", A.push_get()["kinds"] == {"paused": False, "sleep": True, "woke": True, "battery": True, "charger": True, "plugged": True})
 
 # ---- the news file for the PC
 A.pc_test()

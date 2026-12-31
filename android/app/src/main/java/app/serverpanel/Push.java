@@ -24,7 +24,7 @@ class Push {
                 laptop = new NotificationChannel("laptop", "Laptop battery", NotificationManager.IMPORTANCE_HIGH),
                 app = new NotificationChannel("app", "App", NotificationManager.IMPORTANCE_LOW);
         servers.setDescription("A server paused, went to sleep or woke up");
-        laptop.setDescription("The battery is low or the charger is unplugged");
+        laptop.setDescription("The battery is low or the charger is unplugged or plugged in");
         app.setDescription("The app was updated or needs you");
         m.createNotificationChannel(servers);
         m.createNotificationChannel(laptop);
@@ -58,15 +58,20 @@ class Push {
         try {
             JSONObject m = new JSONObject(Seal.open(key, sealed));
             String kind = m.getString("kind"), server = m.optString("server"), page = "#/s/" + Uri.encode(server);
-            boolean laptop = kind.equals("battery") || kind.equals("charger");
+            boolean plugged = kind.equals("plugged"), laptop = plugged || kind.equals("battery") || kind.equals("charger");
             NotificationCompat.Builder n = note(c, laptop ? "laptop" : "servers", m.getString("title"), m.optString("text"), laptop ? "#/laptop" : server.isEmpty() ? "#/notifications" : page)
-                    .setWhen((long) (m.getDouble("at") * 1000)).setShowWhen(true).setCategory(laptop ? NotificationCompat.CATEGORY_ALARM : NotificationCompat.CATEGORY_STATUS);
+                    .setWhen((long) (m.getDouble("at") * 1000)).setShowWhen(true).setCategory(laptop && !plugged ? NotificationCompat.CATEGORY_ALARM : NotificationCompat.CATEGORY_STATUS);
             if (laptop) {
                 n.setPriority(NotificationCompat.PRIORITY_HIGH);
-                if (!server.isEmpty()) n.addAction(0, "Stop server", open(c, page + "/stop"));
+                if (!server.isEmpty() && !plugged) n.addAction(0, "Stop server", open(c, page + "/stop"));
                 n.addAction(0, "Open", open(c, "#/laptop"));
             }
-            c.getSystemService(NotificationManager.class).notify(kind + " " + (laptop ? "" : server), 1, n.build());
+            NotificationManager shown = c.getSystemService(NotificationManager.class);
+            if (plugged) { // these are over
+                shown.cancel("battery ", 1);
+                shown.cancel("charger ", 1);
+            }
+            shown.notify(kind + " " + (laptop ? "" : server), 1, n.build());
         } catch (Exception e) {
             Log.w("ServerPanel", "A message was not readable", e);
         }

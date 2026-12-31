@@ -10,10 +10,11 @@ worldmap.go  the map on the Players page: reads chunks from the world files over
 mapcolors/   block colours for the map, and how colors.txt is made from Mojang's server file
 itemicons.go the inventory's pictures: downloads the game from Mojang on the PC, keeps its pictures there and draws items from them. None are in this repository or the .exe
 itemdata/    how much wear items take and potion colours, and how items.txt is made
+notify.go    notifications on the PC: the background program and its settings. notify_windows.go shows them. What is worth one is decided on the laptop (ServerNews and PowerNews in agent.py), for the phone too
 update.go    finds a newer release on GitHub, downloads it, swaps the program file, starts it
 
 New version: change VERSION, add a section with "- " lines to CHANGELOG.md (the app shows them), push to main.
-GitHub (.github/workflows/release.yml) builds it, tries a real update on Windows and on an emulated phone, and publishes ServerPanel.exe and ServerPanel.apk.
+GitHub (.github/workflows/release.yml) builds it, tries a real update and the notifications on Windows, tries the app on an emulated phone, and publishes ServerPanel.exe and ServerPanel.apk.
 The Android app is signed with the key in the repository's secret ANDROID_KEY (a PKCS12 file in base64). Without the secret the release has no .apk.
 Android only accepts an update signed with the same key, so the key must never change or get lost. It must never be committed.
 The Android app is built by GitHub only. By hand it needs the Android SDK and NDK: android/core.sh arm64 android/libs, then android/gradlew assembleRelease in android/.

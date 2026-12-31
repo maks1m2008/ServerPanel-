@@ -1250,7 +1250,7 @@ def status():
 # The PC needs no Google: it keeps a connection open and reads the news file as it grows (notify.go).
 PUSH, PUSH_CODE, PUSH_LOCK = DATA / "push.json", DATA / "agent.py", DATA / "notify.lock"
 PC, NEWS = DATA / "pc-notify", DATA / "news.jsonl"
-KINDS = ("paused", "sleep", "woke", "battery", "charger")
+KINDS = ("paused", "sleep", "woke", "battery", "charger", "plugged")
 FCM = os.environ.get("MCPANEL_FCM", "https://fcm.googleapis.com")
 FCM_TOKEN = os.environ.get("MCPANEL_FCM_TOKEN", "https://oauth2.googleapis.com/token")
 push_lock = threading.Lock()
@@ -1524,6 +1524,7 @@ class ServerNews:
 class PowerNews:
     def __init__(self):
         self.on_battery, self.since, self.told, self.low = None, 0, False, 101
+        self.back = False                            # the phone knows of running on battery, not yet of the charger
 
     def look(self, b, now, extra=""):
         if not b:
@@ -1532,9 +1533,13 @@ class PowerNews:
         if self.on_battery is None:
             self.on_battery, self.told, self.low = on, on, min([x for x in (30, 15) if b["level"] <= x], default=101) if on else 101
         elif on != self.on_battery:
+            self.back = self.told and not on
             self.on_battery, self.since, self.told, self.low = on, now, False, 101
         if not on:
-            return None
+            if not self.back or now - self.since < 10:   # it can wiggle while being plugged in
+                return None
+            self.back = False
+            return ("plugged", "The charger is plugged in", f"Battery at {b['level']}%{', charging' if b['state'] == 'charging' else ''}.")
         left = f", about {hours(b['left'])} left" if b["left"] else ""
         step = min([x for x in (30, 15) if b["level"] <= x], default=101)
         if step < self.low:

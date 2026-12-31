@@ -84,6 +84,9 @@ const part = async (name, f) => { console.log('-- ' + name); try { await f(); } 
   }
   await shot('08-unfolded'); await tap('Stop server'); await sleep(2500); await attach(); await until('its button opens the Stop menu', () => ev(() => document.querySelector('dialog[open] h2')?.textContent === 'Stop arena26.3?'), 40); await shot('09-stop');
   await ev(() => Phone.back()); deliver({ data: { m: low.data.m.slice(0, 40) + 'AAAA' + low.data.m.slice(44) } }); await sleep(1500); ok(!/tag=charger/.test(shown()), 'a changed message is ignored');
+  const n = pushed.length; laptop('echo 1 > ~/power/AC/online; echo Charging > ~/power/BAT0/status');
+  const back = await until('the laptop reports the charger', () => pushed.slice(n)[0], 60); if (back) deliver(back);
+  await until('it replaces the battery warning', () => shown().includes('The charger is plugged in') && !shown().includes('Laptop battery is at'));
   });
   await part('light theme, turned sideways', async () => {
   sh('cmd statusbar collapse'); await launch(); sh('cmd uimode night no'); await sleep(2500); await attach(); ok(await servers() && await ev(() => !matchMedia('(prefers-color-scheme:dark)').matches), 'the theme changes while the app is open'); await ev(() => go('servers')); await shot('10-light');
