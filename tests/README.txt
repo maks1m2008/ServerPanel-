@@ -5,7 +5,7 @@ sshd_cfg          SSH on 127.0.0.1:2222
 setup.sh          rebuilds the simulated laptop. If checks about screen sessions fail, clear /run/screen/S-player first
 t1.py, t2.py      server actions through the real app core over SSH (64 checks) and creating servers
 t3.py             finding and installing plugins and datapacks (28 checks) against mock_sites.py. Give sshd this line: SetEnv MCPANEL_ADDONS=http://127.0.0.1:8098
-t_push.py         notifications: what is worth one, encryption, sending to a stand-in for Google (28 checks). Runs anywhere: python3 tests/t_push.py
+t_push.py         notifications: what is worth one, encryption, sending to a stand-in for Google (31 checks). Runs anywhere: python3 tests/t_push.py
 android_setup.sh, android_e2e.js  the Android app on an emulated phone against the simulated laptop: sign-in, notifications, update. GitHub runs them
 t_battery.py      battery level, charging and time left (14 checks) with made-up battery files. Runs anywhere: python3 tests/t_battery.py
 t4.py             players: positions, inventory, map files (17 checks)
