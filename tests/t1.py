@@ -16,7 +16,7 @@ try:
     job('start',name='survival16.1'); x=srv('survival16.1'); ok(x['state']=='running' and x['watched'],'start 1.16',x)
     for c in ['fakejoin Fr1','fakejoin Fr2',r'say Привіт ^M \101 $HOME "q" 100%']: call('command',name='survival16.1',text=c); time.sleep(.4)
     # midnight: the log rolls over while the server runs
-    sh('cd survival16.1/logs; gzip -c latest.log > 2026-12-25-9.log.gz; : > latest.log'); x=srv('survival16.1'); ok(x['state']=='running' and x['players']==['Fr1','Fr2'],'players known after midnight',x); sh('zcat survival16.1/logs/2026-12-25-9.log.gz > survival16.1/logs/latest.log')
+    sh('cd survival16.1/logs; gzip -c latest.log > $(date +%F)-9.log.gz; : > latest.log'); x=srv('survival16.1'); ok(x['state']=='running' and x['players']==['Fr1','Fr2'],'players known after midnight',x); sh('zcat survival16.1/logs/$(date +%F)-9.log.gz > survival16.1/logs/latest.log')
     log=call('subscribe',name='survival16.1'); ok(r'[Server] Привіт ^M \101 $HOME "q" 100%' in log[-1] or r'[Server] Привіт ^M \101 $HOME "q" 100%' in log[-2],'console text exact',log[-3:])
     x=srv('survival16.1'); ok(x['online']==2 and x['players']==['Fr1','Fr2'],'players',x)
     r=job('start',name='minecraft'); a,b=srv('survival16.1'),srv('minecraft'); ok(a['state']=='off' and b['state']=='running' and b['watched'],'switch, missing start.sh created',(a,b))

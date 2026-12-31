@@ -123,6 +123,12 @@ const isUp = s => ["running", "starting", "paused"].includes(s.state);
 const says = s => ({
   running: s.online ? `${s.online} of ${s.max} online` : "Running, nobody online", starting: "Starting",
   paused: "Paused, waiting for players", sleeping: "Asleep, wakes when someone joins", off: "Off" })[s.state];
+// a planned stop counts down on the page between two status answers
+const stopText = name => { const p = server(name)?.stopping; if (!p) return "";
+  const n = Math.max(0, Math.round((p.until - Date.now()) / 1000)), two = x => String(x).padStart(2, "0"), hr = Math.floor(n / 3600);
+  return n ? `${p.off ? "Turns off" : "Stops"} in ${hr ? hr + ":" + two(Math.floor(n / 60) % 60) : Math.floor(n / 60)}:${two(n % 60)}` : "Stopping"; };
+const stopLine = s => s.stopping && h("p.shade", {}, h("b.num", { "data-stop": s.name }, stopText(s.name)));
+setInterval(() => document.querySelectorAll("[data-stop]").forEach(e => { e.textContent = stopText(e.dataset.stop); }), 1000);
 
 let polling = 0;
 async function refresh() {
@@ -130,6 +136,7 @@ async function refresh() {
   const n = ++polling;
   try {
     const st = await call("status"); if (n !== polling) return;
+    for (const s of st.servers) if (s.stopping) s.stopping.until = Date.now() + s.stopping.left * 1000;
     S.status = st; S.page?.update?.(); sidebar();
     for (const j of st.jobs) onJob({ ...j });
     // a task that ended while we were disconnected sends no final message
@@ -144,7 +151,7 @@ function onJob(j) {
   if (j.state === "running") { if (!finished.has(j.id)) toast("j" + j.id, j.text, { title: j.title, progress: j.progress, stay: true }); return; }
   finished.add(j.id);
   toast("j" + j.id, j.text, { title: j.state === "error" ? j.title : null, err: j.state === "error" });
-  refresh(); S.page?.done?.(j);
+  refresh(); S.page?.done?.(j); if (j.report) showReport(j);
 }
 let ws;
 function listen() {
@@ -203,20 +210,30 @@ function frame() {
     h("main", {})));
   versionLine();
 }
+function batterySays(b) {
+  // an estimate: steps of 5 minutes from an hour up, so that it does not jump at every refresh
+  const t = b.left == null ? "" : b.left < 60 ? "less than a minute" : "about " + dur(b.left >= 3600 ? Math.round(b.left / 300) * 300 : b.left), w = b.watts ? `, using ${b.watts < 10 ? b.watts.toFixed(1) : Math.round(b.watts)} W` : "";
+  if (b.state === "charging") return `Charging, ${t ? `${b.limit < 100 ? b.limit + "%" : "full"} in ${t}` : "working out the time"}`;
+  if (b.state === "discharging") return `${b.plugged ? "Plugged in but draining" : "On battery"}, ${t ? t + " left" + w : "working out the time left"}`;
+  return b.state === "full" ? "Plugged in, full" : "Plugged in, not charging";
+}
 function sidebar() {
   const m = $("#machine"), y = S.status?.system; if (!m || !y) return;
-  const line = (t, v, txt) => [h("dt", {}, t), h("dd", {}, h("span.bar" + (v > .9 ? ".hot" : ""), {}, h("i", { style: `width:${Math.round(v * 100)}%` }))), h("dd.num", {}, txt || Math.round(v * 100) + "%")];
-  m.replaceChildren(h("b", {}, y.host), h("dl", {}, y.cpu != null && line("CPU", y.cpu), line("RAM", y.mem), line("Disk", y.disk), y.battery && line("Battery", y.battery.level / 100)),
-    h("p.small.soft", {}, [y.temp && `${Math.round(y.temp)} °C, `, "on for ", dur(y.uptime)]),
+  const heat = (v, warm, hot) => v >= hot ? ".hot" : v >= warm ? ".warm" : ".fine", b = y.battery;
+  const line = (t, v, c) => [h("dt", {}, t), h("dd", {}, h("span.bar" + c, {}, h("i", { style: `width:${Math.round(v * 100)}%` }))), h("dd.num.load" + c, {}, Math.round(v * 100) + "%")];
+  const low = b && (b.state === "charging" || b.level > 30 ? ".fine" : b.level > 15 ? ".warm" : ".hot");
+  m.replaceChildren(h("b", {}, y.host), h("dl", {}, y.cpu != null && line("CPU", y.cpu, heat(y.cpu, .6, .85)), line("RAM", y.mem, heat(y.mem, .75, .9)), line("Disk", y.disk, heat(y.disk, .75, .9)), b && line("Battery", b.level / 100, low)),
+    b && h("p.small.power", {}, batterySays(b)),
+    h("p.small.soft", {}, [y.temp && [h("span.load" + heat(y.temp, 70, 85), {}, `${Math.round(y.temp)} °C`), ", "], "on for ", dur(y.uptime)]),
     h("button.flat.small", { style: "margin:6px 0 0 -10px", onclick: act(async () => { await post("/api/disconnect"); S.info = null; login(); }) }, "Disconnect"));
 }
 function route() {
   if (!S.info || !$("main")) return;
   const [p, a, b] = location.hash.slice(2).split("/").map(decodeURIComponent);
   S.page?.leave?.(); S.page = null;
-  document.querySelectorAll("nav a").forEach(x => { const on = x.dataset.p === (p === "s" ? "servers" : p || "servers"); x.classList.toggle("on", on); on ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"); });
+  document.querySelectorAll("nav a").forEach(x => { const on = x.dataset.p === (p === "s" || p === "base" ? "servers" : p || "servers"); x.classList.toggle("on", on); on ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"); });
   const m = $("main"); m.replaceChildren(); m.scrollTop = 0;
-  const f = { files: pageFiles, terminal: pageTerminal, s: () => pageServer(a, b || "overview") }[p] || pageServers;
+  const f = { files: pageFiles, terminal: pageTerminal, base: pageBase, s: () => pageServer(a, b || "overview") }[p] || pageServers;
   S.page = f(a) || {}; S.page.update?.(); banner(); paint();
 }
 addEventListener("hashchange", route);
@@ -234,29 +251,34 @@ const start = s => act(async () => {
 });
 const stop = s => act(async () => {
   const off = h("input", { type: "radio", name: "m", value: "off", style: "width:18px;min-height:18px;margin:2px 0 0" }), nap = h("input", { type: "radio", name: "m", checked: true, style: "width:18px;min-height:18px;margin:2px 0 0" });
+  const at = h("select", { onchange: () => hint() }, options([["0", "Now"], ["1", "In 1 minute"], ["5", "In 5 minutes"], ["10", "In 10 minutes"], ["15", "In 15 minutes"], ["30", "In 30 minutes"], ["60", "In 1 hour"], ["120", "In 2 hours"]], "0")), note = h("p.small.soft", { role: "status" });
+  const hint = () => { note.textContent = +at.value ? "Players get a warning in the game chat now and again as the time runs out, the last one 10 seconds before. You can cancel it, and it also works with this app closed." : "Players get no warning."; };
+  hint();
   if (!await dialog(`Stop ${s.name}?`, [s.online > 0 && h("p", {}, `${s.players.join(", ") || s.online + " players"} will be disconnected.`),
     s.watched && h("label.c", {}, nap, h("span", {}, h("b", {}, "Put it to sleep"), h("br"), h("span.soft", {}, "It starts again when someone joins"))),
-    s.watched && h("label.c", {}, off, h("span", {}, h("b", {}, "Turn it off"), h("br"), h("span.soft", {}, "Nobody can start it by joining")))], { confirm: "Stop", danger: s.online > 0 })) return;
-  await call("stop", { name: s.name, off: off.checked || !s.watched }); refresh();
+    s.watched && h("label.c", {}, off, h("span", {}, h("b", {}, "Turn it off"), h("br"), h("span.soft", {}, "Nobody can start it by joining"))), field("When", at), note], { confirm: "Stop", danger: s.online > 0 })) return;
+  const how = { name: s.name, off: off.checked || !s.watched };
+  await (+at.value ? call("stop_later", { ...how, minutes: +at.value }) : call("stop", how)); refresh();
 });
+const keepOn = s => s.stopping && h("button", { onclick: act(async () => { await call("stop_cancel", { name: s.name }); ok("The stop is cancelled"); refresh(); }) }, "Cancel stop");
 const restart = s => act(async () => { if (s.online && !await sure(`Restart ${s.name}?`, `${s.players.join(", ") || s.online + " players"} will be disconnected for about a minute.`, "Restart")) return; await call("restart", { name: s.name }); refresh(); });
 function controls(s) {
-  if (isUp(s)) return [h("button", { onclick: stop(s) }, "Stop"), s.state !== "starting" && h("button", { onclick: restart(s) }, "Restart")];
+  if (isUp(s)) return [keepOn(s), h("button", { onclick: stop(s) }, "Stop"), s.state !== "starting" && h("button", { onclick: restart(s) }, "Restart")];
   return [h("button.go", { onclick: start(s) }, "Start"),
     s.state === "sleeping" ? h("button", { onclick: act(async () => { await call("stop", { name: s.name, off: true }); refresh(); }) }, "Turn off")
-      : !running() && h("button", { title: "The server starts by itself when someone joins", onclick: act(async () => { await call("sleep", { name: s.name }); refresh(); }) }, "Let players wake it")];
+      : !running() && h("button", { title: "The server starts by itself when someone joins", onclick: act(async () => { await call("sleep", { name: s.name }); refresh(); }) }, "Let players wake it"), keepOn(s)];
 }
 
 // ---------------------------------------------------------------- servers
 function pageServers() {
   const box = h("div", {}), m = $("main"); let last = "";
-  m.append(h("div.page", {}, h("div.head", {}, h("h1", {}, "Servers"), h("button", { onclick: act(createServer) }, "New server")), box));
+  m.append(h("div.page", {}, h("div.head", {}, h("h1", {}, "Servers"), h("a.btn", { href: "#/base" }, "Base plugins"), h("button", { onclick: act(createServer) }, "New server")), box));
   return { update() {
     if (!S.status) { box.replaceChildren(h("p.empty", {}, "Loading your servers")); return; }
-    const key = JSON.stringify(S.status.servers.map(s => ({ ...s, uptime: Math.floor((s.uptime || 0) / 60) }))); if (key === last) return; last = key;
+    const key = JSON.stringify(S.status.servers.map(s => ({ ...s, stopping: s.stopping?.id, uptime: Math.floor((s.uptime || 0) / 60) }))); if (key === last) return; last = key;
     const main = S.status.servers.find(isUp) || S.status.servers.find(s => s.state === "sleeping"), rest = S.status.servers.filter(s => s !== main).sort((a, b) => (b.last || 0) - (a.last || 0));
     box.replaceChildren(...[main && h("div.sky.hero", {}, scene(main.name, main.state), h("a.name.shade", { href: link(main.name) }, main.name),
-      h("p.shade", {}, says(main) + (isUp(main) && main.uptime ? `, up ${dur(main.uptime)}` : "")), h("p.shade", {}, main.players.join(", ")), h("div.row.wrap", {}, controls(main), h("a.btn", { href: link(main.name), style: "color:var(--ink)" }, "Open"))),
+      h("p.shade", {}, says(main) + (isUp(main) && main.uptime ? `, up ${dur(main.uptime)}` : "")), h("p.shade", {}, main.players.join(", ")), stopLine(main), h("div.row.wrap", {}, controls(main), h("a.btn", { href: link(main.name), style: "color:var(--ink)" }, "Open"))),
       rest.length ? h("div.list", {}, rest.map(s => h("div.item", {}, h("div.sky.thumb", {}, scene(s.name, s.state)),
         h("div.grow", {}, h("a.t", { href: link(s.name) }, s.name), h("p.small.soft", {}, `${s.version ? "Paper " + s.version : "No Paper file"}, last used ${when(s.last)}`)), s.boot && h("span.tag", {}, "At laptop start"), h("button", { onclick: start(s) }, "Start"))))
         : !main && h("p.empty", {}, "There are no servers in your home folder yet. Create the first one with New server.")].filter(Boolean));
@@ -264,15 +286,16 @@ function pageServers() {
   } };
 }
 async function createServer() {
-  const vs = await call("versions"), name = h("input", { required: true, pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]{0,40}", placeholder: "bedwars", autofocus: true, title: "Letters, digits, dots, - and _" }),
+  const [vs, base] = await Promise.all([call("versions"), call("base_list").catch(() => [])]), withBase = h("input", { type: "checkbox", checked: true }), name = h("input", { required: true, pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]{0,40}", placeholder: "bedwars", autofocus: true, title: "Letters, digits, dots, - and _" }),
     ver = h("select", {}, options(vs)), mode = h("select", {}, options([["survival", "Survival"], ["creative", "Creative"], ["adventure", "Adventure"]])), diff = h("select", {}, options([["peaceful", "Peaceful"], ["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]], "easy")),
     seed = h("input", { placeholder: "Random" }), online = h("input", { type: "checkbox" }), eula = h("input", { type: "checkbox", required: true }), seeds = seedFinder(seed, () => ver.value);
   ver.addEventListener("change", seeds.reload);
   const yes = await dialog("New server", [field("Name", name, "Also the folder name on the laptop"), field("Paper version", ver), h("div.grid2", { style: "grid-template-columns:1fr 1fr" }, field("Game mode", mode), field("Difficulty", diff)), field("World seed", seed), seeds.el,
+    base.length ? h("label.c", {}, withBase, h("span", {}, "Add the base plugins", h("br"), h("span.soft.small", {}, `${base.length === 1 ? base[0].title : base.length + " plugins"}, in the versions that fit this server.`))) : [],
     h("label.c", {}, online, h("span", {}, "Check Minecraft accounts", h("br"), h("span.soft.small", {}, "Off matches your other servers. Turn it on if everyone owns the game: then nobody can join under your name."))),
     h("label.c", {}, eula, h("span", {}, "I accept the ", h("a", { href: "https://aka.ms/MinecraftEULA", target: "_blank", rel: "noreferrer" }, "Minecraft EULA")))], { confirm: "Create server" });
   seeds.close(); if (!yes) return;
-  await call("create", { name: name.value, version: ver.value, gamemode: mode.value, difficulty: diff.value, seed: seed.value.trim(), online_mode: online.checked, eula: eula.checked });
+  await call("create", { name: name.value, version: ver.value, gamemode: mode.value, difficulty: diff.value, seed: seed.value.trim(), online_mode: online.checked, eula: eula.checked, base: base.length > 0 && withBase.checked });
 }
 
 // ---------------------------------------------------------------- one server
@@ -286,8 +309,8 @@ function pageServer(name, tab) {
   const up = () => {
     const s = server(name); if (!S.status) return;
     if (!s) { page.replaceChildren(h("div.page", {}, h("h1", {}, `${name} is not on the laptop any more`), h("p", { style: "margin-top:12px" }, h("a.btn", { href: "#/servers" }, "Back to servers")))); return; }
-    const key = JSON.stringify([s.state, s.online, s.players, s.version, s.watched, s.boot, Math.floor((s.uptime || 0) / 60), !!running()]);
-    if (key !== last) { last = key; band.replaceChildren(scene(name, s.state), h("div", {}, h("h1.shade", {}, name), h("p.shade", {}, `${says(s)}${isUp(s) && s.uptime ? `, up ${dur(s.uptime)}` : ""}. ${s.version ? "Paper " + s.version : ""}`)), h("div.row.wrap", {}, controls(s))); paint(); }
+    const key = JSON.stringify([s.state, s.online, s.players, s.version, s.watched, s.boot, s.stopping?.id, Math.floor((s.uptime || 0) / 60), !!running()]);
+    if (key !== last) { last = key; band.replaceChildren(scene(name, s.state), h("div", {}, h("h1.shade", {}, name), h("p.shade", {}, `${says(s)}${isUp(s) && s.uptime ? `, up ${dur(s.uptime)}` : ""}. ${s.version ? "Paper " + s.version : ""}`), stopLine(s)), h("div.row.wrap", {}, controls(s))); paint(); }
     if (!inner) inner = TABS[tab][1](body, name, s) || {};
     inner.update?.(s);
   };
@@ -423,23 +446,37 @@ const itemName = i => { const p = i.potion && i.potion !== "water" ? " of " + ni
   return i.id === "potion" && i.potion === "water" ? "Water bottle" : nice(i.id) + p; };
 
 async function showInventory(name, player) {
-  const load = () => call("inventory", { name, player }), box = h("div.inv", {}), tip = h("div.tip", { role: "tooltip", hidden: true }), note = h("p.small.soft", {}), bar = h("i", {}), loading = h("div", { hidden: true }, h("p.small", {}, "Getting the item pictures from Mojang. This happens once, about 41 MB."), h("span.bar", { style: "margin-top:6px" }, bar));
+  const load = () => call("inventory", { name, player }), box = h("div.inv", {}), tip = h("div.tip", { role: "tooltip", hidden: true }), note = h("p.small.soft", {}), boxes = h("div.boxes", {}), bar = h("i", {}), loading = h("div", { hidden: true }, h("p.small", {}, "Getting the item pictures from Mojang. This happens once, about 41 MB."), h("span.bar", { style: "margin-top:6px" }, bar));
   let [v, st] = await Promise.all([load(), fetch("/api/icons").then(r => r.json())]); Object.assign(Icons, st);
 
   const digits = n => Icons.ready ? h("span.digits", { "aria-hidden": "true" }, [...String(n)].map(c => h("i", { style: `--c:${c}` }))) : h("b.digits", {}, n);
+  const holds = i => /(^|_)(bundle|shulker_box)$/.test(i.id) || i.inside?.length > 0;
+  // the slots of a shulker box as they are, or what a bundle holds in the order the game shows it
+  const contents = (i, make) => { const grid = !/bundle$/.test(i.id) && i.inside.every(x => x.slot >= 0 && x.slot < 27);
+    return h("div.cells" + (grid ? "" : ".few"), {}, grid ? [...Array(27).keys()].map(k => make(i.inside.find(x => x.slot === k))) : i.inside.map(make)); };
+  // Opened bundles and boxes, each inside the one before. A path is a slot, then places inside.
+  let path = [];
+  const lead = p => p.slice(1).reduce((i, k) => i?.inside?.[k], v.items.find(i => i.slot === p[0]));
+  function showOpen() {
+    while (path.length && !holds(lead(path) || {})) path.pop();
+    boxes.replaceChildren(...path.map((_, n) => { const p = path.slice(0, n + 1), i = lead(p);
+      return h("div.open", {}, h("div.head", {}, h("b", {}, i.name || itemName(i)), h("button", { type: "button", onclick: () => { path = path.slice(0, n); tip.hidden = true; showOpen(); } }, "Close")),
+        i.inside.length ? contents(i, x => slot(x, "", x && [...p, i.inside.indexOf(x)])) : h("p.small", {}, "Empty")); }));
+    boxes.lastElementChild?.scrollIntoView({ block: "nearest" });
+  }
   function hint(i, el) {
-    const more = i.inside.length - 5, wear = i.wear || Icons.wear[i.id];
+    const box = holds(i), pics = box && Icons.ready && i.inside.length, more = pics ? 0 : (i.inside?.length || 0) - 5, wear = i.wear || Icons.wear[i.id];
     tip.replaceChildren(h("p" + (Object.keys(i.ench).length ? ".magic" : ""), {}, i.name ? h("em", {}, i.name) : itemName(i)), ...[i.name && h("p.dim", {}, itemName(i)), Object.entries(i.ench).map(([k, l]) => h("p.dim", {}, `${nice(k)}${l === 1 && /^(mending|silk_touch|infinity|flame|channeling|multishot|aqua_affinity|binding_curse|vanishing_curse)$/.test(k) ? "" : " " + (ROMAN[l] || l)}`)),
-      i.potion.startsWith("long_") && h("p.dim", {}, "Lasts longer"), i.potion.startsWith("strong_") && h("p.dim", {}, "Level II"), i.inside.slice(0, 5).map(x => h("p", {}, `${x.name || itemName(x)} x${x.count}`)), more > 0 && h("p", {}, h("em", {}, `and ${more} more...`)), wear && i.damage > 0 && h("p", {}, `Durability: ${wear - i.damage} / ${wear}`)].flat().filter(Boolean));
+      i.potion.startsWith("long_") && h("p.dim", {}, "Lasts longer"), i.potion.startsWith("strong_") && h("p.dim", {}, "Level II"), pics ? contents(i, x => slot(x, "", null)) : (i.inside || []).slice(0, 5).map(x => h("p", {}, `${x.name || itemName(x)} x${x.count}`)), more > 0 && h("p", {}, h("em", {}, `and ${more} more...`)), box && h("p.dim", {}, i.inside.length ? "Click to open" : "Empty"), wear && i.damage > 0 && h("p", {}, `Durability: ${wear - i.damage} / ${wear}`)].flat().filter(Boolean));
     tip.hidden = false;
     const a = el.getBoundingClientRect(), t = tip.getBoundingClientRect(), wide = a.right + 6 + t.width > innerWidth - 4;
     tip.style.left = Math.max(4, wide ? innerWidth - t.width - 4 : a.right + 6) + "px"; tip.style.top = Math.max(4, Math.min(innerHeight - t.height - 4, wide ? a.top - t.height - 6 : a.top - 6)) + "px";
   }
-  function slot(i, empty) {
+  function slot(i, empty, at) {
     if (!i) return h("span.cell" + (empty && Icons.ready ? ".hint" : ""), empty && Icons.ready ? { style: `--p:url("${icon({ sprite: "container/slot/" + empty })}")` } : {});
     const q = { id: i.id, ...(i.potion && { potion: i.potion }), ...(i.color != null && { color: i.color }) }, wear = i.wear || Icons.wear[i.id], left = wear ? 1 - i.damage / wear : 1, words = () => h("span.words", {}, i.name || itemName(i));
     const shiny = Object.keys(i.ench).length > 0 || i.id === "enchanted_golden_apple" || i.id === "nether_star" || i.id === "experience_bottle" || i.id === "enchanted_book";
-    const el = h("button.cell", { type: "button", "aria-label": `${i.count > 1 ? i.count + " " : ""}${i.name || itemName(i)}${Object.entries(i.ench).map(([k, l]) => `, ${nice(k)} ${l}`).join("")}`, onpointerenter: () => hint(i, el), onfocus: () => hint(i, el), onclick: () => hint(i, el), onpointerleave: () => { tip.hidden = true; }, onblur: () => { tip.hidden = true; } });
+    const el = h("button.cell", { type: "button", "aria-label": `${i.count > 1 ? i.count + " " : ""}${i.name || itemName(i)}${Object.entries(i.ench).map(([k, l]) => `, ${nice(k)} ${l}`).join("")}`, onpointerenter: () => hint(i, el), onfocus: () => hint(i, el), onclick: () => { if (!at || !holds(i)) return hint(i, el); path = at; tip.hidden = true; showOpen(); }, onpointerleave: () => { tip.hidden = true; }, onblur: () => { tip.hidden = true; } });
     if (Icons.ready) {
       const src = icon(q), img = h("img", { alt: "", src, draggable: false, onload: () => img.classList.toggle("flat", img.naturalWidth < 64), onerror: () => { img.replaceWith(words()); el.querySelector(".glint")?.remove(); } });
       el.append(img); if (shiny) el.append(h("span.glint", { style: `--p:url("${src}")` }));
@@ -454,10 +491,11 @@ async function showInventory(name, player) {
   function draw() {
     const at = k => v.items.find(i => i.slot === k), life = Math.ceil(v.health), worn = k => at(k) || {};
     const fig = { figure: 1 }; for (const k of ["head", "chest", "legs", "feet"]) { fig[k] = worn(k).id || ""; if (worn(k).color != null) fig[k + "c"] = worn(k).color; }
-    box.replaceChildren(h("div.top", {}, h("div.worn", {}, ["head", "chest", "legs", "feet"].map(k => slot(at(k), WORN[k]))),
-      h("div.figure", {}, Icons.ready && h("img", { alt: "", src: icon(fig) })), h("div.off", {}, slot(at("offhand"), "shield")),
+    box.replaceChildren(h("div.top", {}, h("div.worn", {}, ["head", "chest", "legs", "feet"].map(k => slot(at(k), WORN[k], [k]))),
+      h("div.figure", {}, Icons.ready && h("img", { alt: "", src: icon(fig) })), h("div.off", {}, slot(at("offhand"), "shield", ["offhand"])),
       h("div.stats", {}, Icons.ready ? [row(life, "heart"), row(v.food, "food")] : [h("span", {}, `Health ${life} of 20`), h("span", {}, `Food ${v.food} of 20`)], h("span.lvl", {}, `Level ${v.level}`))),
-      h("div.cells", {}, [...Array(27).keys()].map(i => slot(at(i + 9)))), h("div.cells", {}, [...Array(9).keys()].map(i => slot(at(i)))));
+      h("div.cells", {}, [...Array(27).keys()].map(i => slot(at(i + 9), "", [i + 9]))), h("div.cells", {}, [...Array(9).keys()].map(i => slot(at(i), "", [i]))));
+    showOpen();
   }
   draw();
   const again = h("button", { type: "button", onclick: act(async () => { v = await load(); tip.hidden = true; draw(); }) }, "Refresh");
@@ -465,7 +503,7 @@ async function showInventory(name, player) {
     loading.hidden = false; Icons.progress = p => { bar.style.width = Math.round(p * 100) + "%"; };
     post("/api/icons").then(() => { Icons.ready = true; draw(); }).catch(e => { note.textContent = e.message + " Open the inventory again to retry."; }).finally(() => { loading.hidden = true; Icons.progress = null; });
   }
-  await dialog(player, h("div.invbox", {}, box, loading, note, h("div", {}, again), tip), { confirm: "Done", cancel: "" });
+  await dialog(player, h("div.invbox", {}, box, boxes, loading, note, h("div", {}, again), tip), { confirm: "Done", cancel: "" });
 }
 
 function lineEl(l) {
@@ -689,20 +727,78 @@ function tabDatapacks(box, name) {
   return { done: () => { load(); find.again(); } };
 }
 function tabPlugins(box, name) {
-  let dirty = false; const find = finder(name, "plugin"), load = () => call("plugins", { name }).then(draw).catch(oops); load();
+  let dirty = false; const find = finder(name, "plugin"), load = () => Promise.all([call("plugins", { name }), call("base_list")]).then(([l, b]) => draw(l, new Set(b.map(p => p.title.toLowerCase())))).catch(oops); load();
   const touched = () => { if (isUp(server(name))) dirty = true; load(); };
   const add = async files => { for (const f of files) { try { await call("plugin_add", { name, path: await upload(f), filename: f.name }); ok(f.name + " was added"); } catch (e) { oops(new Fail(`${f.name}: ${e.message}`)); } } touched(); };
   dropzone(box, add);
-  function draw(l) {
-    box.replaceChildren(...[h("div.head", {}, h("div.grow", {}, h("h2", {}, "Plugins"), h("p.small.soft", {}, "Changes apply after a restart.")), h("button.go", { onclick: act(async () => add(await pick(".jar", true))) }, "Add plugins (.jar)")), find.el,
+  function draw(l, base) {
+    box.replaceChildren(...[h("div.head", {}, h("div.grow", {}, h("h2", {}, "Plugins"), h("p.small.soft", {}, "Changes apply after a restart.")), h("button", { onclick: act(() => copyPlugins(name)) }, "Copy plugins"), h("button.go", { onclick: act(async () => add(await pick(".jar", true))) }, "Add plugins (.jar)")), find.el,
       dirty && h("div.note.row", { style: "margin-bottom:14px" }, h("span.grow", {}, "Restart the server to apply your changes."), h("button", { onclick: ev => { dirty = false; restart(server(name))(ev); load(); } }, "Restart")),
       l.length ? h("div.list", {}, l.map(p => h("div.item", {}, toggle(p.enabled, "Enable " + p.title, async on => { await call("plugin_toggle", { name, folder: p.folder, file: p.file, enabled: on }); touched(); }),
         h("div.grow" + (p.enabled ? "" : ".soft"), {}, h("b", {}, p.title), " ", h("span.soft.small", {}, p.version), h("p.small.soft.cut", {}, p.broken ? h("span.bad", {}, "Not a readable plugin") : p.info || p.file)),
+        !p.broken && (base.has(p.title.toLowerCase()) ? h("a.tag", { href: "#/base", title: "Open the base plugins" }, "In base") : h("button.flat", { title: "Keep a copy that you can add to any server", onclick: act(async () => { ok(await call("base_add", { name, files: [p.file] })); load(); }) }, "Add to base")),
         h("button.danger", { onclick: act(async () => { if (!await sure(`Delete ${p.title}?`, "The .jar moves to the trash. The plugin's settings folder stays.", "Delete")) return; await call("plugin_delete", { name, folder: p.folder, file: p.file }); touched(); }) }, "Delete")))) : h("p.empty", {}, "No plugins yet. Search for one by name, or drop .jar files here.")].filter(Boolean));
   }
   return { done: j => { if (/Restart the server to use it$/.test(j.text || "")) dirty = true; load(); find.again(); } };
 }
 
+/** Checkbox list. Returns the element and the chosen file names. */
+function chooser(items, row, on = () => true) {
+  const boxes = items.map(p => [p, h("input", { type: "checkbox", checked: on(p), disabled: p.how === "none" })]);
+  return { el: h("div.list.choose", {}, boxes.map(([p, i]) => h("label.item", {}, i, h("div.grow", {}, row(p))))), files: () => boxes.filter(([, i]) => i.checked).map(([p]) => p.file) };
+}
+/** Dialog that copies plugins to a server from the base set or another server, in versions that fit. */
+async function copyPlugins(name) {
+  const base = await call("base_list"), others = S.status.servers.filter(s => s.name !== name && s.version), from = h("select", {}, options([...(base.length ? [[".base", `Base plugins (${base.length})`]] : []), ...others.map(s => [s.name, `${s.name} (${s.version})`])]));
+  if (!from.options.length) { ok("There are no other servers and no base plugins to copy from."); return; }
+  const out = h("div", { "aria-live": "polite" }), keep = h("input", { type: "checkbox" }), keepRow = h("label.c", {}, keep, h("span", {}, "Copy their settings too", h("br"), h("span.soft.small", {}))); let list, n = 0;
+  const what = p => p.how === "none" ? h("span.bad", {}, `Can't be added: it ${p.why}`)
+    : p.how === "copy" ? "Same Minecraft version, so the same file"
+      : p.how === "site" ? `Newest version for this server from ${p.site}: ${p.to}`
+        : p.how === "near" ? h("span.warn", {}, `Made for ${p.made}, from ${p.site}: ${p.to}. It may not work`)
+          : h("span.warn", {}, "No version for this server was found. The same file is copied and may not work");
+  const load = async () => {
+    const m = ++n, src = from.value; list = null; keepRow.hidden = true; go.disabled = true; out.replaceChildren(h("p.soft", {}, "Looking for the versions that fit this server"));
+    try {
+      const d = await call("transfer_plan", { name, source: src }); if (m !== n) return;
+      list = chooser(d.plugins, p => [h("b", {}, p.title), " ", h("span.soft.small", {}, p.version), !p.enabled && [" ", h("span.tag", {}, "Off")], p.installed != null && [" ", h("span.tag", {}, `${name} has ${p.installed || "it"}`)], h("p.small.soft", {}, what(p))], p => p.enabled && p.how !== "none" && p.installed == null);
+      out.replaceChildren(...[...d.problems.map(p => h("p.small.warn", {}, p + ".")), d.plugins.length ? list.el : h("p.soft", {}, "There are no plugins here.")]);
+      const some = d.plugins.some(p => p.settings); keepRow.hidden = !some; keep.disabled = d.running; if (d.running) keep.checked = false;
+      $(".small", keepRow).textContent = d.running ? `Stop ${src} first: settings copied while it runs can be damaged.` : "Also what they saved, such as homes and permissions. Settings that this server already has stay.";
+      go.disabled = !d.plugins.some(p => p.how !== "none");
+    } catch (e) { if (m === n) out.replaceChildren(h("p.bad", {}, e.message)); }
+  };
+  from.addEventListener("change", load);
+  const done = dialog(`Copy plugins to ${name}`, [field("From", from), out, keepRow], { confirm: "Add plugins" }), go = $("dialog:last-of-type button.go"); load();
+  const yes = await done; n++; if (!yes || !list) return;
+  await call("transfer", { name, source: from.value, files: list.files(), settings: keep.checked && !keepRow.hidden });
+}
+/** What happened to each plugin. A toast is too short for that. */
+function showReport(j) {
+  const bad = j.report.filter(r => r.state === "failed"), look = j.report.filter(r => r.state === "check"), fine = j.report.filter(r => r.state === "done" || r.state === "same");
+  if (!bad.length && !look.length) return;                 // the toast says it all
+  const part = (t, l, c) => l.length ? h("section", {}, h("h3", {}, t), h("div.list", {}, l.map(r => h("div.item", {}, h("div.grow", {}, r.title && h("b", {}, r.title), h("p.small." + c, {}, r.text + (/[.!?]$/.test(r.text) ? "" : "."))))))) : [];
+  dialog(j.text.replace(/\. Restart the server to use it$/, "").replace(/^.*its world\. /, ""), [part("Not added", bad, "bad"), part("Check these", look, "warn"), part("Fine", fine, "soft")], { confirm: "OK", cancel: "" });
+}
+function pageBase() {
+  const box = h("div", {}), load = () => call("base_list").then(draw).catch(oops); $("main").append(h("div.page", {}, box)); load();
+  const add = async files => { for (const f of files) { try { await call("base_upload", { path: await upload(f), filename: f.name }); ok(f.name + " was added"); } catch (e) { oops(new Fail(`${f.name}: ${e.message}`)); } } load(); };
+  dropzone(box, add);
+  const take = act(async () => {
+    const from = h("select", {}, options(S.status.servers.map(s => s.name))), out = h("div", {}); let list, n = 0;
+    const show = async () => { const m = ++n; list = null; try { const l = (await call("plugins", { name: from.value })).filter(p => !p.broken); if (m !== n) return; list = chooser(l, p => [h("b", {}, p.title), " ", h("span.soft.small", {}, p.version)], p => p.enabled); out.replaceChildren(l.length ? list.el : h("p.soft", {}, "This server has no plugins.")); } catch (e) { oops(e); } };
+    from.addEventListener("change", show); show();
+    if (!await dialog("Add plugins to the base", [field("Server", from), out], { confirm: "Add to base" }) || !list) return;
+    ok(await call("base_add", { name: from.value, files: list.files() })); load();
+  });
+  function draw(l) {
+    box.replaceChildren(h("div.head", {}, h("h1", {}, "Base plugins"), S.status?.servers.length ? h("button", { onclick: take }, "Add from a server") : [], h("button.go", { onclick: act(async () => add(await pick(".jar", true))) }, "Add plugins (.jar)")),
+      h("p.soft", { style: "margin-bottom:14px;max-width:70ch" }, "Plugins you want on every server, whatever its Minecraft version. Add them on a server's Plugins tab with Copy plugins, or when you create a server. The app finds the version of each plugin that fits."),
+      l.length ? h("div.list", {}, l.map(p => h("div.item", {}, h("div.grow", {}, h("b", {}, p.title), " ", h("span.soft.small", {}, p.version), p.site && [" ", h("span.tag", {}, p.site)], h("p.small.soft.cut", {}, p.info || p.file)),
+        h("button.danger", { onclick: act(async () => { if (!await sure(`Remove ${p.title} from the base?`, "Servers that have it keep it.", "Remove")) return; await call("base_remove", { file: p.file }); load(); }) }, "Remove")))) : h("p.empty", {}, "No base plugins yet. Add them from a server, or drop .jar files here."));
+  }
+  return { done: load };
+}
 function tabHistory(box, name) {
   let days = 7, kind = "";
   const sel = h("select", { style: "width:auto", "aria-label": "Period", onchange: () => { days = +sel.value; load(); } }, options([[1, "Last 24 hours"], [7, "Last 7 days"], [30, "Last 30 days"], [0, "Everything"]].map(([a, b]) => [String(a), b]), "7")),

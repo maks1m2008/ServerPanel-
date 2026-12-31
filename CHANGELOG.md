@@ -2,6 +2,20 @@
 
 The top section is shown in the app when it offers an update.
 
+## 1.4.0
+
+- CPU, RAM, disk, battery and temperature are green, amber or red, depending on how high the load is or how low the battery is
+- The laptop's battery now shows whether it is charging, about how long it lasts at the current use, and when it will be full
+- Point at a bundle or shulker box in an inventory to see pictures of everything inside. Click it to open it, also when it is inside another one
+- Bundles on servers older than 1.20.5 show what is inside
+- Leaving and coming back within a minute counts as one session in the playtime chart
+- Stop a server later: in the Stop menu choose when, from 1 minute to 2 hours. Players are warned in the game chat right away and again as the time runs out, the last time 10 seconds before
+- The warnings come in each player's game language when the sleep watcher knows it, otherwise in Ukrainian and English
+- The time left is shown on the server, and Cancel stop calls it off. The countdown goes on when the app is closed
+- Base plugins: keep a set of plugins you want everywhere, and add it to a server of any Minecraft version. Find it on the Servers page, or tick it when you create a server
+- Copy plugins from one server to another with Copy plugins on the Plugins tab. The app finds the version of each plugin that fits and shows it before anything is changed
+- You can copy the plugins' settings too, while the other server is stopped. Settings that are already there stay
+
 ## 1.3.0
 
 - A player's inventory now looks like the game's: slots with the real item pictures, counts and wear, the hotbar, armor and off hand, and the player wearing the armor
