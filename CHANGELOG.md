@@ -2,6 +2,11 @@
 
 The top section is shown in the app when it offers an update.
 
+## 1.5.2
+
+- The "paused" notification also comes when nobody has joined since the server started. Before, it only came after someone had played
+- The phone app looks for updates each time you come back to it, not only when it starts. The Laptop page has a button to look now, and says when that failed
+
 ## 1.5.1
 
 - Notifications on the PC, also when the app is closed: a server paused, went to sleep or woke up, the laptop's battery is low, its charger was unplugged or plugged in. Turn them on once on the new Notifications page
