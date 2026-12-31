@@ -2,6 +2,7 @@
 .phone{--top:0px;--bottom:0px;-webkit-tap-highlight-color:transparent}
 .phone body{font-size:16px;overscroll-behavior:none;-webkit-text-size-adjust:none;user-select:none}
 .phone :is(input,textarea,.log,.chat,code){user-select:text}
+.phone :is(.item a.t,.hero a.name):hover{text-decoration:none}
 .phone .small{font-size:14px}.phone h1{font-size:30px}
 .phone :is(button,.btn){min-height:48px;padding:8px 16px;font-weight:600}.phone button:active{min-height:46px}
 .phone :is(input,select,textarea){min-height:48px;padding:8px 12px}.phone input[type=checkbox]{width:24px;height:24px;min-height:24px;padding:0}.phone input[type=radio]{width:22px;height:22px;min-height:22px;padding:0;margin:0;flex:none;accent-color:var(--go)}

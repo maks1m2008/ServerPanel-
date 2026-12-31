@@ -20,7 +20,9 @@ const google = serve(8096, (q, b) => { if (q.url !== '/token') pushed.push(JSON.
 /** What is on the phone's screen outside the app, by its text. */
 const find = (...text) => { sh('uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; true'); const x = sh('cat /sdcard/ui.xml'); for (const t of text) { const m = x.match(new RegExp(`<node[^>]*text="${t}"[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"`, 'i')); if (m) return m.slice(1).map(Number); } };
 const tap = async (...text) => { const b = await until('on the screen: ' + text.join(' or '), () => find(...text)); if (b) sh(`input tap ${(b[0] + b[2]) >> 1} ${(b[1] + b[3]) >> 1}`); };
-const attach = async () => { for (let i = 0; ; i++) { try { page = await (await device.webView({ pkg: PKG }, { timeout: 15000 })).page(); await page.waitForFunction(() => window.S !== undefined || typeof S !== 'undefined', null, { timeout: 15000 }); page.setDefaultTimeout(20000); return; } catch (e) { if (i > 3) throw e; await sleep(1500); } } };
+const attach = async () => { for (let i = 0; ; i++) { try {
+  await device?.close().catch(() => { }); [device] = await _android.devices(); // anew every time: it holds on to pages that are gone
+  page = await (await device.webView({ pkg: PKG }, { timeout: 15000 })).page(); await page.emulateMedia({ colorScheme: null }); // the phone's theme, not the browser driver's await page.waitForFunction(() => window.S !== undefined || typeof S !== 'undefined', null, { timeout: 15000 }); page.setDefaultTimeout(20000); return; } catch (e) { if (i > 3) throw e; await sleep(1500); } } };
 const launch = async () => { sh(`am start -W -n ${PKG}/.MainActivity`); await attach(); };
 const servers = () => page.waitForFunction(() => S.status?.servers.length > 3, null, { timeout: 40000 }).then(() => true);
 const hash = () => page.evaluate(() => location.hash), ev = (f, a) => page.evaluate(f, a);
@@ -34,12 +36,12 @@ const part = async (name, f) => { console.log('-- ' + name); try { await f(); } 
 
 (async () => {
   try { adb('root'); } catch (e) { /* the connection closes while it restarts as root */ } await sleep(4000); adb('wait-for-device'); if (!sh('id').includes('uid=0')) throw new Error('not root');
-  [device] = await _android.devices(); sh('settings put global hidden_api_policy 1; cmd uimode night yes');
+  sh('settings put global hidden_api_policy 1; cmd uimode night yes');
   adb('install', '-r', old); await launch();
 
   await part('sign in', async () => {
   await page.waitForSelector('.gate form'); await sleep(1500);
-  ok(await ev(() => document.documentElement.classList.contains('phone') && parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top')) > 10), 'phone layout, room for the status bar');
+  ok(await ev(() => document.documentElement.classList.contains('phone') && parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top')) > 10), 'phone layout, room for the status bar'); ok(await ev(() => matchMedia('(prefers-color-scheme:dark)').matches), 'dark like the phone');
   ok(await ev(() => App.tailscale()) === 'none', 'notices that Tailscale is missing'); await shot('01-sign-in');
   for (const [k, v] of Object.entries(LOGIN)) await page.fill(`[name=${k}]`, v);
   await ev(() => document.querySelector('.gate label.c input').checked = true); await page.click('.gate button.go'); await page.click('text=Trust and connect');
@@ -51,7 +53,7 @@ const part = async (name, f) => { console.log('-- ' + name); try { await f(); } 
   await ev(() => go('s/arena26.3')); await shot('04-server'); await ev(() => go('s/arena26.3/players')); await shot('05-players');
   sh('input keyevent 4'); await until('back leads to the server', async () => await hash() === '#/s/arena26.3'); sh('input keyevent 4'); await until('then to the list', async () => await hash() === '#/servers');
   sh('input keyevent 4'); await until('then out of the app', () => !front()); await launch(); ok(await servers(), 'coming back keeps the connection');
-  await ev(() => go('terminal')); await sleep(1500); await page.click('#term'); sh("input text 'echo\\ on-the-phone'"); sh('input keyevent 66'); await sleep(1500); ok(await ev(() => { const b = T.term.buffer.active; return [...Array(b.length)].filter((_, i) => b.getLine(i).translateToString(true) === 'on-the-phone').length === 1; }), 'typing in the terminal'); await shot('06-terminal-keyboard'); sh('input keyevent 111');
+  await ev(() => go('terminal')); await sleep(1500); await page.click('#term'); sh("input text 'echo%son-the-phone'"); sh('input keyevent 66'); await sleep(1500); ok(await ev(() => { const b = T.term.buffer.active; return [...Array(b.length)].filter((_, i) => b.getLine(i).translateToString(true) === 'on-the-phone').length === 1; }), 'typing in the terminal'); await shot('06-terminal-keyboard'); sh('input keyevent 111');
   });
   await part('signs in by itself after the app was closed', async () => {
   sh('am force-stop ' + PKG); await launch(); ok(await servers(), 'signs in by itself with the saved password');
@@ -70,12 +72,12 @@ const part = async (name, f) => { console.log('-- ' + name); try { await f(); } 
   deliver(pushed[0]); await until('a notification arrives with the app closed', () => shown().includes('Notifications work'));
   laptop('echo 0 > ~/power/AC/online; echo Discharging > ~/power/BAT0/status; echo 15 > ~/power/BAT0/capacity');
   const low = await until('the laptop reports its battery', () => pushed.find((m, i) => i && m), 40); if (low) deliver(low);
-  await until('shown on the phone', () => shown().includes('Laptop battery is at 15%')); sh('cmd statusbar expand-notifications'); await sleep(1500); await shot('08-notification');
+  await until('shown on the phone', () => shown().includes('Laptop battery is at 15%')); await sleep(8000); sh('cmd statusbar expand-notifications'); await sleep(2500); await shot('08-notification');
   await tap('Stop server'); await sleep(2500); await attach(); await until('its button opens the Stop menu', () => ev(() => document.querySelector('dialog[open] h2')?.textContent === 'Stop arena26.3?'), 40); await shot('09-stop');
   await ev(() => Phone.back()); deliver({ data: { m: low.data.m.slice(0, 40) + 'AAAA' + low.data.m.slice(44) } }); await sleep(1500); ok(!/tag=charger/.test(shown()), 'a changed message is ignored');
   });
   await part('light theme, turned sideways', async () => {
-  sh('cmd uimode night no'); await sleep(2500); await attach(); ok(await servers(), 'the theme changes while the app is open'); await ev(() => go('servers')); await shot('10-light');
+  sh('cmd uimode night no'); await sleep(2500); await attach(); ok(await servers() && await ev(() => !matchMedia('(prefers-color-scheme:dark)').matches), 'the theme changes while the app is open'); await ev(() => go('servers')); await shot('10-light');
   sh('settings put system accelerometer_rotation 0; settings put system user_rotation 1'); await sleep(2000); await shot('11-sideways'); ok(await ev(() => document.documentElement.scrollWidth <= innerWidth), 'fits sideways'); sh('settings put system user_rotation 0'); sh('cmd uimode night yes'); await sleep(2500); await attach(); await servers();
   });
   await part('update', async () => {
