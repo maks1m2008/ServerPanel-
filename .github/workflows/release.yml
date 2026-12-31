@@ -93,7 +93,7 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          T="$ANDROID_HOME/cmdline-tools/latest/bin" I="system-images;android-35;google_apis;x86_64"
+          T="$ANDROID_HOME/cmdline-tools/latest/bin" I="system-images;android-37.0;google_apis;x86_64"
           export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME" # both tools must look in the same place
           yes | "$T/sdkmanager" --install emulator "$I" >/dev/null
           echo no | "$T/avdmanager" create avd -n phone -k "$I" -d pixel_7 --force

@@ -2,6 +2,11 @@
 
 The top section is shown in the app when it offers an update.
 
+## 1.5.1
+
+- The phone app can sign in over networks that lose larger packets. Before, the sign-in could stop with "did not finish it in time"
+- When a sign-in takes too long, Details says where it stopped
+
 ## 1.5.0
 
 - Server Panel for Android: the same servers, players, chat, console, plugins, files and terminal, laid out for a phone

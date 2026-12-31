@@ -168,7 +168,7 @@ func signInError(user string, err error) *UserError {
 	case strings.Contains(t, "unable to authenticate"), strings.Contains(t, "Too many authentication failures"):
 		return &UserError{"auth", fmt.Sprintf("Wrong username or password for \"%s\". The server does not say which one. In the laptop's terminal, the username is the part before the @.", user), t}
 	case errors.As(err, &ne) && ne.Timeout():
-		return &UserError{"ssh", "The server started the sign-in but did not finish it in time. Try again.", t}
+		return &UserError{"ssh", "The server started the sign-in but did not finish it in time. The connection may be weak. Try again, or try another network (Wi-Fi or mobile data).", t}
 	}
 	return &UserError{"ssh", "The server ended the connection during sign-in. The reason is under Details.", t}
 }
@@ -188,11 +188,12 @@ func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, err
 	readConf("known_hosts.json", &hosts)
 
 	var keyErr *UserError
+	step := "agreeing on encryption"
 	cfg := &ssh.ClientConfig{
 		User:    l.User,
 		Timeout: 10 * time.Second,
 		Auth: []ssh.AuthMethod{
-			ssh.Password(l.Password),
+			ssh.PasswordCallback(func() (string, error) { step = "checking the password"; return l.Password, nil }),
 			ssh.KeyboardInteractive(func(_, _ string, q []string, echo []bool) ([]string, error) {
 				a := make([]string, len(q))
 				for i := range q {
@@ -204,6 +205,7 @@ func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, err
 			}),
 		},
 		HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error {
+			step = "asking how to sign in"
 			fp := fingerprint(k)
 			known, ok := hosts[addr]
 			if ok && known == fp {
@@ -226,7 +228,7 @@ func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, err
 	cfg.HostKeyAlgorithms = []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384,
 		ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
 
-	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+	conn, err := (&net.Dialer{Timeout: 10 * time.Second, Control: smallPackets}).Dial("tcp", addr)
 	if err != nil {
 		return nil, dialError(l.Host, l.Port, err)
 	}
@@ -235,14 +237,16 @@ func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, err
 		conn.Close()
 		return nil, ue
 	}
-	conn.SetDeadline(time.Now().Add(20 * time.Second))
+	conn.SetDeadline(time.Now().Add(30 * time.Second)) // a mobile connection can need several tries
 	c, chans, reqs, err := ssh.NewClientConn(greeted, addr, cfg)
 	if err != nil {
 		conn.Close()
 		if keyErr != nil {
 			return nil, keyErr
 		}
-		return nil, signInError(l.User, err)
+		ue := signInError(l.User, err)
+		ue.Detail += "\nStopped while " + step + "."
+		return nil, ue
 	}
 	conn.SetDeadline(time.Time{})
 
