@@ -168,7 +168,7 @@ func signInError(user string, err error) *UserError {
 	case strings.Contains(t, "unable to authenticate"), strings.Contains(t, "Too many authentication failures"):
 		return &UserError{"auth", fmt.Sprintf("Wrong username or password for \"%s\". The server does not say which one. In the laptop's terminal, the username is the part before the @.", user), t}
 	case errors.As(err, &ne) && ne.Timeout():
-		return &UserError{"ssh", "The server started the sign-in but did not finish it in time. The connection may be weak. Try again, or try another network (Wi-Fi or mobile data).", t}
+		return &UserError{"ssh", "The server started the sign-in but did not finish it in time. Try again.", t}
 	}
 	return &UserError{"ssh", "The server ended the connection during sign-in. The reason is under Details.", t}
 }
@@ -189,6 +189,8 @@ func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, err
 
 	var keyErr *UserError
 	step := "agreeing on encryption"
+	var said string                  // what the server wrote before the sign-in was over
+	approval := make(chan string, 1) // Tailscale SSH waits until this message's link is opened
 	cfg := &ssh.ClientConfig{
 		User:    l.User,
 		Timeout: 10 * time.Second,
@@ -203,6 +205,16 @@ func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, err
 				}
 				return a, nil
 			}),
+		},
+		BannerCallback: func(m string) error {
+			said += m
+			if strings.Contains(m, "https://login.tailscale.com/") {
+				select {
+				case approval <- strings.TrimSpace(m):
+				default:
+				}
+			}
+			return nil
 		},
 		HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error {
 			step = "asking how to sign in"
@@ -228,7 +240,7 @@ func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, err
 	cfg.HostKeyAlgorithms = []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384,
 		ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
 
-	conn, err := (&net.Dialer{Timeout: 10 * time.Second, Control: smallPackets}).Dial("tcp", addr)
+	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
 	if err != nil {
 		return nil, dialError(l.Host, l.Port, err)
 	}
@@ -237,8 +249,23 @@ func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, err
 		conn.Close()
 		return nil, ue
 	}
-	conn.SetDeadline(time.Now().Add(30 * time.Second)) // a mobile connection can need several tries
-	c, chans, reqs, err := ssh.NewClientConn(greeted, addr, cfg)
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	var c ssh.Conn
+	var chans <-chan ssh.NewChannel
+	var reqs <-chan *ssh.Request
+	over := make(chan struct{})
+	go func() {
+		c, chans, reqs, err = ssh.NewClientConn(greeted, addr, cfg)
+		close(over)
+	}()
+	select {
+	case <-over:
+	case m := <-approval:
+		// The connection stays open meanwhile, or the approval would have nothing to approve.
+		conn.SetDeadline(time.Now().Add(5 * time.Minute))
+		go func() { <-over; conn.Close() }()
+		return nil, &UserError{"approval", "Tailscale SSH is on at the laptop. It answers the sign-in and waits for your approval in a browser. Open the link, approve, then connect again. To sign in with only the password, turn it off in the laptop's terminal: sudo tailscale set --ssh=false", m}
+	}
 	if err != nil {
 		conn.Close()
 		if keyErr != nil {
@@ -246,6 +273,9 @@ func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, err
 		}
 		ue := signInError(l.User, err)
 		ue.Detail += "\nStopped while " + step + "."
+		if said = strings.TrimSpace(said); said != "" {
+			ue.Detail += fmt.Sprintf("\nThe server said: %.600s", said)
+		}
 		return nil, ue
 	}
 	conn.SetDeadline(time.Time{})

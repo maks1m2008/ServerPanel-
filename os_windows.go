@@ -63,6 +63,3 @@ func openWindow(u string) {
 	pu, _ := syscall.UTF16PtrFromString(u)
 	shell32.NewProc("ShellExecuteW").Call(0, uintptr(unsafe.Pointer(op)), uintptr(unsafe.Pointer(pu)), 0, 0, 1)
 }
-
-// smallPackets is for phones (mss_unix.go). Windows has no setting for it.
-func smallPackets(_, _ string, _ syscall.RawConn) error { return nil }

@@ -194,6 +194,7 @@ async function login(msg, left) {
       if (x.code === "key_new" || x.code === "key_changed") {
         show(x.message, x.code === "key_changed", [h("p", {}, "Its fingerprint: ", h("code", {}, x.detail)),
           h("button", { type: "button", style: "margin-top:8px", onclick: () => { trust = x.detail; f.requestSubmit(); } }, "Trust and connect")]);
+      } else if (x.code === "approval") { const u = x.detail.match(/https:\/\/login\.tailscale\.com\/\S+/)[0]; show(x.message, false, h("p", {}, h("a", { href: u, target: "_blank", rel: "noreferrer" }, u)));
       } else { show(x.message, true, x.detail && h("details", {}, h("summary", {}, "Details"), h("code", {}, x.detail))); if (x.code === "auth") pass.focus(); }
     } finally { go.disabled = false; go.textContent = "Connect"; }
   } }, h("h1", {}, "Connect to your server"), note,

@@ -19,7 +19,7 @@ const google = serve(8096, (q, b) => { if (q.url !== '/token') pushed.push(JSON.
 
 /** What is on the phone's screen outside the app, by its text. */
 const find = (...text) => { sh('uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; true'); const x = sh('cat /sdcard/ui.xml'); for (const t of text) { const m = x.match(new RegExp(`<node[^>]*text="${t}"[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"`, 'i')); if (m) return m.slice(1).map(Number); } };
-const tap = async (...text) => { const b = await until('on the screen: ' + text.join(' or '), () => find(...text)); if (b) sh(`input tap ${(b[0] + b[2]) >> 1} ${(b[1] + b[3]) >> 1}`); };
+const tap = async (...text) => { const b = await until('on the screen: ' + text.join(' or '), () => find(...text)); if (!b) console.log('the screen shows', [...sh('uiautomator dump /sdcard/u.xml >/dev/null; cat /sdcard/u.xml').matchAll(/(?:text|content-desc)="([^"]+)"/g)].map(m => m[1])); if (b) sh(`input tap ${(b[0] + b[2]) >> 1} ${(b[1] + b[3]) >> 1}`); };
 const attach = async () => { for (let i = 0; ; i++) { try {
   await device?.close().catch(() => { }); [device] = await _android.devices(); // anew every time: it holds on to pages that are gone
   page = await (await device.webView({ pkg: PKG }, { timeout: 15000 })).page(); await page.emulateMedia({ colorScheme: null }); /* the phone's theme, not the browser driver's */ await page.waitForFunction(() => window.S !== undefined || typeof S !== 'undefined', null, { timeout: 15000 }); page.setDefaultTimeout(20000); return; } catch (e) { if (i > 3) throw e; await sleep(1500); } } };
@@ -54,7 +54,10 @@ const part = async (name, f) => { console.log('-- ' + name); try { await f(); } 
   await ev(() => go('s/arena26.3')); await shot('04-server'); await ev(() => go('s/arena26.3/players')); await shot('05-players');
   sh('input keyevent 4'); await until('back leads to the server', async () => await hash() === '#/s/arena26.3'); sh('input keyevent 4'); await until('then to the list', async () => await hash() === '#/servers');
   sh('input keyevent 4'); await until('then out of the app', () => !front()); await launch(); ok(await servers(), 'coming back keeps the connection');
-  await ev(() => go('terminal')); await sleep(1500); await page.click('#term'); sh("input text 'echo%son-the-phone'"); sh('input keyevent 66'); await sleep(1500); ok(await ev(() => { const b = T.term.buffer.active; return [...Array(b.length)].filter((_, i) => b.getLine(i).translateToString(true) === 'on-the-phone').length === 1; }), 'typing in the terminal'); await shot('06-terminal-keyboard'); sh('input keyevent 111');
+  await ev(() => go('terminal')); await sleep(1500); await page.click('#term'); sh("input text 'echo%son-the-phone'"); sh('input keyevent 66'); 
+  const lines = () => ev(() => { const b = T.term.buffer.active; return [...Array(b.length)].map((_, i) => b.getLine(i).translateToString(true)).filter(Boolean); });
+  if (!await until('typing in the terminal', async () => (await lines()).filter(x => x === 'on-the-phone').length === 1, 15)) console.log('the terminal shows', await lines(), await ev(() => document.activeElement?.className), sh('dumpsys input_method | grep -m3 mInputShown; true'));
+  await shot('06-terminal-keyboard'); sh('input keyevent 111');
   });
   await part('signs in by itself after the app was closed', async () => {
   sh('am force-stop ' + PKG); await launch(); ok(await servers(), 'signs in by itself with the saved password');
