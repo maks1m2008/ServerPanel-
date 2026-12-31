@@ -54,7 +54,7 @@ const part = async (name, f) => { console.log('-- ' + name); try { await f(); } 
   await ev(() => go('s/arena26.3')); await shot('04-server'); await ev(() => go('s/arena26.3/players')); await shot('05-players');
   sh('input keyevent 4'); await until('back leads to the server', async () => await hash() === '#/s/arena26.3'); sh('input keyevent 4'); await until('then to the list', async () => await hash() === '#/servers');
   sh('input keyevent 4'); await until('then out of the app', () => !front()); await launch(); ok(await servers(), 'coming back keeps the connection');
-  await ev(() => go('terminal')); await sleep(1500); await page.click('#term'); sh("input text 'echo%son-the-phone'"); sh('input keyevent 66'); 
+  await ev(() => go('terminal')); await sleep(1500); await page.click('#term'); for (const c of 'echo%on-the-phone') { sh('input text ' + (c === '%' ? '%s' : c)); await sleep(150); /* like a person: xterm.js doubles letters that come all at once */ } sh('input keyevent 66'); 
   const lines = () => ev(() => { const b = T.term.buffer.active; return [...Array(b.length)].map((_, i) => b.getLine(i).translateToString(true)).filter(Boolean); });
   if (!await until('typing in the terminal', async () => (await lines()).filter(x => x === 'on-the-phone').length === 1, 15)) console.log('the terminal shows', await lines(), await ev(() => document.activeElement?.className), sh('dumpsys input_method | grep -m3 mInputShown; true'));
   await shot('06-terminal-keyboard'); sh('input keyevent 111');
@@ -72,12 +72,16 @@ const part = async (name, f) => { console.log('-- ' + name); try { await f(); } 
   }, key);
   await ev(() => go('notifications')); await sleep(2500); await shot('07-notifications'); await ev(() => call('push_test'));
   await until('the laptop sends a test', () => pushed.length === 1); await sleep(1000);
-  sh('input keyevent 3'); await sleep(1500); sh('am kill ' + PKG); await sleep(1500); ok(!sh(`pidof ${PKG}; true`).trim(), 'the app is not running');
+  sh('input keyevent 3'); await sleep(1500); await until('the app is not running', () => { sh('am kill ' + PKG); return !sh(`pidof ${PKG}; true`).trim(); });
   deliver(pushed[0]); await until('a notification arrives with the app closed', () => shown().includes('Notifications work'));
   laptop('echo 0 > ~/power/AC/online; echo Discharging > ~/power/BAT0/status; echo 15 > ~/power/BAT0/capacity');
   const low = await until('the laptop reports its battery', () => pushed.find((m, i) => i && m), 40); if (low) deliver(low);
   await until('shown on the phone', () => shown().includes('Laptop battery is at 15%')); await sleep(8000); sh('cmd statusbar expand-notifications'); await sleep(2500); await shot('08-notification');
-  await tap('Stop server'); await sleep(2500); await attach(); await until('its button opens the Stop menu', () => ev(() => document.querySelector('dialog[open] h2')?.textContent === 'Stop arena26.3?'), 40); await shot('09-stop');
+  for (let i = 0; i < 2 && !find('Stop server'); i++) { // Android 17 folds several notifications of one app
+    const x = sh('cat /sdcard/ui.xml').match(/<node[^>]*content-desc="Expand"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/); if (!x) break;
+    const b = x.slice(1).map(Number); sh(`input tap ${(b[0] + b[2]) >> 1} ${(b[1] + b[3]) >> 1}`); await sleep(1500);
+  }
+  await shot('08-unfolded'); await tap('Stop server'); await sleep(2500); await attach(); await until('its button opens the Stop menu', () => ev(() => document.querySelector('dialog[open] h2')?.textContent === 'Stop arena26.3?'), 40); await shot('09-stop');
   await ev(() => Phone.back()); deliver({ data: { m: low.data.m.slice(0, 40) + 'AAAA' + low.data.m.slice(44) } }); await sleep(1500); ok(!/tag=charger/.test(shown()), 'a changed message is ignored');
   });
   await part('light theme, turned sideways', async () => {

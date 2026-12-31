@@ -264,7 +264,7 @@ func Connect(l Login, trust string, events func(json.RawMessage)) (*Session, err
 		// The connection stays open meanwhile, or the approval would have nothing to approve.
 		conn.SetDeadline(time.Now().Add(5 * time.Minute))
 		go func() { <-over; conn.Close() }()
-		return nil, &UserError{"approval", "Tailscale SSH is on at the laptop. It answers the sign-in and waits for your approval in a browser. Open the link, approve, then connect again. To sign in with only the password, turn it off in the laptop's terminal: sudo tailscale set --ssh=false", m}
+		return nil, &UserError{"approval", "Tailscale SSH on the laptop answers the sign-in and waits for your approval in a browser. Open the link, approve, then connect again. It asks again after some hours. To stop that, change \"check\" to \"accept\" in the ssh part of your Tailscale access rules.", m}
 	}
 	if err != nil {
 		conn.Close()
