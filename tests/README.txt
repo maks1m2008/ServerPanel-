@@ -8,7 +8,7 @@ t3.py             finding and installing plugins and datapacks (28 checks) again
 t_battery.py      battery level, charging and time left (14 checks) with made-up battery files. Runs anywhere: python3 tests/t_battery.py
 t4.py             players: positions, inventory, map files (17 checks)
 t4.py             players: positions, inventory, map files (15 checks)
-t5.py             delayed stop: countdown, warnings by language, cancel, app closed in between (15 checks, 90 seconds)
+t6.py             delayed stop: countdown, warnings by language, cancel, app closed in between (15 checks, 90 seconds)
 ui.py             clicks through every screen with Playwright and saves screenshots
 signin_test.go (in the main folder)  checks every sign-in error message without a server: go test -run SignIn . with GOPATH set as in build.sh
 itemicons_test.go (in the main folder)  draws made-up items: go test -run Icon .
