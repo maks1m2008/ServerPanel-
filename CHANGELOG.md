@@ -8,6 +8,7 @@ The top section is shown in the app when it offers an update.
 - The phone app can tell you when the charger is plugged in again. That also clears the battery warnings
 - When Google does not register the phone for notifications, the app tries again by itself and then says the real reason
 - When a sign-in fails, Details says where it stopped and what the laptop said
+- The battery's time left also works on laptops that do not say how much power they use. The app measures how fast the charge drops and remembers it
 
 ## 1.5.0
 
